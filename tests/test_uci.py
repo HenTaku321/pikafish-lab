@@ -1,5 +1,5 @@
 import unittest
-from lab.uci import check_natural_clock, check_root_depth, check_tension, parse_search
+from lab.uci import check_natural_clock, check_root_depth, check_root_lmr, check_tension, parse_search
 
 
 class UciTests(unittest.TestCase):
@@ -47,6 +47,17 @@ class UciTests(unittest.TestCase):
                     [record.replace('other=97', 'other=-1')], [record.replace('count=98', 'count=x')]]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'natural clock trace'):
                 check_natural_clock(parse_search([pv, *bad, best], 17, 1), 1)
+
+    def test_root_lmr_trace(self):
+        pv = 'info depth 17 multipv 1 score cp 0 nodes 800 pv h0g2'
+        best = 'bestmove h0g2'
+        record = 'info string lab-root-lmr reduced=24 low=21 near=4 maxcut=4 nodes=650'
+        line = parse_search([pv, record, best], 17, 1)
+        self.assertEqual(check_root_lmr(line), dict(reduced=24, low=21, near=4, maxcut=4, nodes=650))
+        for bad in [[], [record, record], [record.replace('near=4', 'near=22')],
+                    [record.replace('maxcut=4', 'maxcut=0')], [record.replace('nodes=650', 'nodes=801')]]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'root LMR trace'):
+                check_root_lmr(parse_search([pv, *bad, best], 17, 1))
 
     def test_tension_trace(self):
         pv = 'info depth 17 multipv 1 score cp 0 pv h0g2'

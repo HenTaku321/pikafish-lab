@@ -6,6 +6,7 @@ import subprocess
 
 ICCS = re.compile('[a-i][0-9][a-i][0-9]')
 ROOT_DEPTH_FIELDS = {'target', 'min', 'lines', 'attempts', 'full'}
+ROOT_LMR_FIELDS = {'reduced', 'low', 'near', 'maxcut', 'nodes'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
 
@@ -91,7 +92,7 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = natural_clock = tension = None
+    root_depth = root_lmr = natural_clock = tension = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
@@ -99,6 +100,9 @@ def parse_search(lines, depth, multi):
             continue
         if line.startswith('info string lab-root-depth '):
             root_depth = _integer_trace(line, root_depth, ROOT_DEPTH_FIELDS, 'root depth')
+            continue
+        if line.startswith('info string lab-root-lmr '):
+            root_lmr = _integer_trace(line, root_lmr, ROOT_LMR_FIELDS, 'root LMR')
             continue
         if line.startswith('info string lab-natural-clock '):
             natural_clock = _integer_trace(line, natural_clock, NATURAL_CLOCK_FIELDS, 'natural clock')
@@ -133,6 +137,8 @@ def parse_search(lines, depth, multi):
     result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
     if root_depth is not None:
         result['root_depth'] = root_depth
+    if root_lmr is not None:
+        result['root_lmr'] = root_lmr
     if natural_clock is not None:
         result['natural_clock'] = natural_clock
     if tension is not None:
@@ -157,6 +163,19 @@ def check_natural_clock(line, enabled):
             or any(type(v) is not int for v in record.values()) or record['enabled'] != enabled
             or min(record['count'], record['other']) < 0):
         raise ValueError('Missing or inconsistent natural clock trace')
+    return record
+
+
+def check_root_lmr(line):
+    record = line.get('root_lmr')
+    if (not isinstance(record, dict) or record.keys() != ROOT_LMR_FIELDS
+            or any(type(v) is not int for v in record.values())
+            or not 0 <= record['near'] <= record['low'] <= record['reduced'] <= record['nodes']
+            or record['nodes'] > max(v['n'] for v in line['pv'])
+            or not 0 <= record['maxcut'] < line['dep']
+            or bool(record['maxcut']) != bool(record['reduced'])
+            or bool(record['nodes']) != bool(record['reduced'])):
+        raise ValueError('Missing or inconsistent root LMR trace')
     return record
 
 

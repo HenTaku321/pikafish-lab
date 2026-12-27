@@ -351,6 +351,11 @@ class Worker {
 
     Value optimism[COLOR_NB];
     int   labInitiative = 0;
+    struct {
+        usize reduced, low, near;
+        Depth maxReduction;
+        u64   nodes;
+    } labRootLmr{};
 
     Position  rootPos;
     StateInfo rootState;

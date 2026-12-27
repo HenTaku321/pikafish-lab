@@ -57,6 +57,7 @@ using namespace Search;
 namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
+constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
 
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
@@ -321,6 +322,7 @@ bool Search::Worker::iterative_deepening() {
     const int pressure = options["LabPressure"];
     const bool fullRootDepth = int(options["LabFullRootDepth"]) != 0;
     labInitiative = Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
+    labRootLmr = {};
 
     multiPV = std::min(multiPV, rootMoves.size());
 
@@ -527,9 +529,15 @@ bool Search::Worker::iterative_deepening() {
         // This measures the depth passed to the root, not seldepth or the
         // depth of every subtree. Report it only after completing all PVs.
         if (mainThread && finalIteration && !threads.stop && pvIdx == multiPV)
+        {
             sync_cout << "info string lab-root-depth target=" << rootDepth << " min=" << minRootDepth
                       << " lines=" << multiPV << " attempts=" << rootAttempts
                       << " full=" << int(keepRootDepth) << sync_endl;
+            sync_cout << "info string lab-root-lmr reduced=" << labRootLmr.reduced
+                      << " low=" << labRootLmr.low << " near=" << labRootLmr.near
+                      << " maxcut=" << labRootLmr.maxReduction << " nodes=" << labRootLmr.nodes
+                      << sync_endl;
+        }
 
         const bool forgottenMate = lastBestMoveScore != -VALUE_INFINITE
                                 && is_decisive(lastBestMoveScore)
@@ -741,6 +749,7 @@ Value Search::Worker::search(
     constexpr bool PvNode   = nodeType != NonPV;
     constexpr bool rootNode = nodeType == Root;
     const bool     allNode  = !(PvNode || cutNode);
+    const bool finalRootCall = rootNode && rootDepth == limits.depth;
 
     assert(rootDepth);
     // Do not tune these values. They are not intended for playing strength.
@@ -1367,6 +1376,19 @@ moves_loop:  // When in check, search starts here
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
             ss->reduction = 0;
+
+            if (finalRootCall && d < newDepth)
+            {
+                ++labRootLmr.reduced;
+                labRootLmr.maxReduction = std::max(labRootLmr.maxReduction, newDepth - d);
+                labRootLmr.nodes += nodes - nodeCount;
+                if (value <= alpha)
+                {
+                    ++labRootLmr.low;
+                    if (!is_decisive(alpha) && alpha - value <= LAB_ROOT_LMR_MARGIN)
+                        ++labRootLmr.near;
+                }
+            }
 
             // Do a full-depth search when reduced LMR search fails high
             // (*Scaler) Shallower searches here don't scale well

@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import Engine, ICCS, check_natural_clock, check_root_depth, check_tension, parse_search, search
+from .uci import (Engine, ICCS, check_natural_clock, check_root_depth, check_root_lmr, check_tension,
+                  parse_search, search)
 from . import model
 
 
@@ -148,6 +149,7 @@ def check(binary, net):
             control = search(engine, [], 7)
             check_root_depth(styled, 1)
             check_root_depth(control, 1)
+            assert check_root_lmr(styled) == check_root_lmr(control)
             assert styled['trace']['policy'] == '1' and control['trace'] is None
             assert styled['root_depth'] == control['root_depth']
             assert [(v['pv'], v.get('cp'), v.get('mate')) for v in styled['pv']] == [
