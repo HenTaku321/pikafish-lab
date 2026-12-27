@@ -351,6 +351,8 @@ class Worker {
 
     Value optimism[COLOR_NB];
     int   labInitiative = 0;
+    bool  labEndgame = false;
+    u64   labRestored = 0;
     struct {
         usize reduced, low, near;
         Depth maxReduction;

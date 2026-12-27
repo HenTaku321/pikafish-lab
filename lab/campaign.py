@@ -42,7 +42,7 @@ def experiment(binary, model, policies, expand, progress):
         progress('matches', target=target, pressure=policies[0].pressure, initiative=policies[0].initiative,
                  full_root_depth=policies[0].full_root_depth, natural_clock=policies[0].natural_clock,
                  tension=policies[0].tension, root_recheck=policies[0].root_recheck,
-                 quiet_checks=policies[0].quiet_checks)
+                 quiet_checks=policies[0].quiet_checks, practical=policies[0].practical)
         reports = arena.matches(binary, policies, model, limit=target)
         b = next(r for r in reports if r['group'] == 'B')
         progress('results', reports=reports)
@@ -64,24 +64,27 @@ def experiment(binary, model, policies, expand, progress):
 
 
 def scan(pressures, initiatives, weight, tau, full_root_depth=0, natural_clock=0, tension=0,
-         root_recheck=0, quiet_checks=0):
+         root_recheck=0, quiet_checks=0, practical=0):
     if (not initiatives or not pressures or len(set(initiatives)) != len(initiatives)
             or len(set(pressures)) != len(pressures) or min(len(pressures), len(initiatives)) != 1):
         raise ValueError('Require unique levels and vary only one of --pressures or --initiatives')
     return [[Policy(g, p, weight, tau=tau, initiative=i, full_root_depth=full_root_depth,
                     natural_clock=natural_clock, tension=tension, root_recheck=root_recheck,
-                    quiet_checks=quiet_checks) for g in 'BA']
+                    quiet_checks=quiet_checks, practical=practical) for g in 'BA']
             for p, i in product(pressures, initiatives)]
 
 
 def campaign(binary, pressures, weight, tau, size, expand, require_sample, initiatives=(0,),
-             full_root_depth=0, natural_clock=0, tension=0, root_recheck=0, quiet_checks=0):
+             full_root_depth=0, natural_clock=0, tension=0, root_recheck=0, quiet_checks=0,
+             practical=0, frozen_sample=None):
     rounds = scan(pressures, initiatives, weight, tau, full_root_depth, natural_clock, tension,
-                  root_recheck, quiet_checks)
+                  root_recheck, quiet_checks, practical)
     plan = dict(commit=binary.parent.name, binary=digest(binary), pressures=list(pressures),
                 initiatives=list(initiatives), full_root_depth=full_root_depth, natural_clock=natural_clock,
                 tension=tension, root_recheck=root_recheck, quiet_checks=quiet_checks,
-                weight=weight, tau=tau, size=size, expand=expand)
+                weight=weight, tau=tau, size=size, expand=expand, practical=practical)
+    if frozen_sample is not None:
+        plan['sample'] = fingerprint(frozen_sample)
     folder = STATE / 'campaigns' / fingerprint(plan)
     folder.mkdir(parents=True, exist_ok=True)
     freeze(folder / 'plan.json', plan)
@@ -99,7 +102,14 @@ def campaign(binary, pressures, weight, tau, size, expand, require_sample, initi
         if collect.collect(binary, limit=size) < size:
             raise SystemExit('Catalogue exhausted before target')
     ready = folder / 'sample.json'
-    if ready.exists():
+    if frozen_sample is not None:
+        record = frozen_sample
+        model = arena.checked_model(STATE / 'models' / record['signature'] / 'policy.lab')
+        if (digest(model) != record['weights'] or record['audit']['binary'] != plan['binary']
+                or sum(record['audit']['games'].values()) != size):
+            raise ValueError('Frozen screen sample mismatch')
+        freeze(ready, record)
+    elif ready.exists():
         record = json.loads(ready.read_text())
         model = arena.checked_model(STATE / 'models' / record['signature'] / 'policy.lab')
         if digest(model) != record['weights']:
@@ -141,6 +151,7 @@ def campaign(binary, pressures, weight, tau, size, expand, require_sample, initi
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--practical', type=int, choices=range(4), default=0)
     parser.add_argument('--pressures', type=int, nargs='+', default=[24, 48, 12])
     parser.add_argument('--initiatives', type=int, nargs='+', choices=(0, 1, 2), default=[0],
                         help='one level, or a predeclared scan with one fixed pressure')
@@ -165,7 +176,7 @@ if __name__ == '__main__':
         parser.error('Need >= 1000 games')
     try:
         scan(args.pressures, args.initiatives, args.weight, args.tau, args.full_root_depth,
-             args.natural_clock, args.tension, args.root_recheck, args.quiet_checks)
+             args.natural_clock, args.tension, args.root_recheck, args.quiet_checks, args.practical)
     except ValueError as error:
         parser.error(str(error))
     binary = build()
@@ -173,5 +184,5 @@ if __name__ == '__main__':
         parser.error('Checkout changed after scheduling')
     if not campaign(binary, args.pressures, args.weight, args.tau, args.size, args.expand,
                     args.require_sample, args.initiatives, args.full_root_depth, args.natural_clock,
-                    args.tension, args.root_recheck, args.quiet_checks):
+                    args.tension, args.root_recheck, args.quiet_checks, args.practical):
         raise SystemExit(1)

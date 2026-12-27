@@ -194,6 +194,8 @@ void Search::Worker::start_searching() {
     rootPos.use_lab_natural_clock(int(options["LabNaturalClock"]) != 0);
     rootPos.use_lab_tension(int(options["LabTension"]) != 0);
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
+    labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
+    labRestored = 0;
 
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
@@ -268,6 +270,8 @@ void Search::Worker::start_searching() {
               << " count=" << rootPos.lab_natural_count(rootPos.side_to_move())
               << " other=" << rootPos.lab_natural_count(~rootPos.side_to_move()) << sync_endl;
     sync_cout << "info string lab-tension enabled=" << int(rootPos.uses_lab_tension()) << sync_endl;
+    sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
+              << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
               << " searched=" << bestThread->labQuietChecks.searched
               << " cutoffs=" << bestThread->labQuietChecks.cutoffs << sync_endl;
@@ -1309,6 +1313,10 @@ moves_loop:  // When in check, search starts here
 
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
+        // SEE is defined on the parent. Do not extend an already full-depth move.
+        const bool spareLatePly = labEndgame && PvNode && ss->ply < 6 && !ss->inCheck
+                               && !capture && depth >= 2 && moveCount > 1 && pos.see_ge(move);
+
         // Step 17. Make the move
         do_move(pos, move, st, givesCheck, capture, ss);
 
@@ -1387,6 +1395,11 @@ moves_loop:  // When in check, search starts here
             Depth d =
               std::max(1, newDepth + std::min(-r / 1024, ss->ply < 2 * rootDepth ? 2 : 0)) + PvNode;
 
+            if (spareLatePly && d < newDepth)
+            {
+                ++d;
+                ++labRestored;
+            }
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
             ss->reduction = 0;

@@ -10,6 +10,7 @@ ROOT_LMR_FIELDS = {'reduced', 'low', 'near', 'maxcut', 'nodes'}
 ROOT_RECHECK_FIELDS = {'enabled', 'first', 'second', 'raised', 'nodes'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
+PRACTICAL_FIELDS = {'mode', 'restored'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -94,11 +95,19 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = None
+    root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-practical '):
+            practical = _integer_trace(line, practical, PRACTICAL_FIELDS, 'practical')
+            continue
         if line.startswith('info string lab '):
-            trace = dict(item.split('=', 1) for item in line.split()[3:])
+            fields = line.split()[3:]
+            if trace is not None:
+                raise ValueError('Duplicate policy trace')
+            trace = dict(item.split('=', 1) for item in fields)
+            if len(trace) != len(fields):
+                raise ValueError('Duplicate policy field')
             continue
         if line.startswith('info string lab-root-depth '):
             root_depth = _integer_trace(line, root_depth, ROOT_DEPTH_FIELDS, 'root depth')
@@ -143,6 +152,8 @@ def parse_search(lines, depth, multi):
             or len(set(v['pv'][0] for v in pv)) != len(pv) or best not in {v['pv'][0] for v in pv}):
         raise ValueError('Missing or inconsistent UCI lines')
     result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
+    if practical is not None:
+        result['practical'] = practical
     if root_depth is not None:
         result['root_depth'] = root_depth
     if root_lmr is not None:

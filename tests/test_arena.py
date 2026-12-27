@@ -14,13 +14,14 @@ from lab.match import Policy, play, select, trace_pick, trial_move
 def line(pick=0, width=2, depth=17):
     moves = ['b0c2', 'h0g2', 'b2e2', 'h2e2'][:width]
     pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth, n=5000) for i, m in enumerate(moves)]
-    trace = dict(policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
+    trace = dict(bias='0', x1='-1', y1='-1', x2='-1', y2='-1',
+                 policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
     return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace,
                 root_depth=dict(target=depth, min=depth, lines=len(pv), attempts=len(pv), full=0),
                 root_lmr=dict(reduced=0, low=0, near=0, maxcut=0, nodes=0),
                 root_recheck=dict(enabled=0, first=0, second=0, raised=0, nodes=0),
                 natural_clock=dict(enabled=0, count=0, other=0), tension=dict(enabled=0),
-                quiet_checks=dict(enabled=0, searched=0, cutoffs=0))
+                practical=dict(mode=0, restored=0), quiet_checks=dict(enabled=0, searched=0, cutoffs=0))
 
 
 def ruling(**updates):

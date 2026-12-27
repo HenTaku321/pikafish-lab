@@ -11,6 +11,7 @@
 #include <type_traits>
 
 #include "misc.h"
+#include "movegen.h"
 #include "position.h"
 #include "uci.h"
 #include "ucioption.h"
@@ -76,6 +77,67 @@ bool safe_second(Position& pos, Move m) {
         ok = prior->key != next.key;
     pos.undo_move(m);
     return ok;
+}
+
+// Only inspect our own completed PVs. No opponent engine or game source is consulted.
+struct Features {
+    int x = -1, y = -1;  // replies/safe replies (1), own majors/invaders (2)
+};
+
+Features measure(Position& pos, const Search::RootMove& line, int mode) {
+    const Color us = pos.side_to_move();
+    const usize length = mode == 1 ? 1 : 4;
+    if (line.pv.size() < length)
+        return {};
+
+    std::array<StateInfo, 4> states;
+    Features out;
+    usize made = 0;
+    while (made < length)
+    {
+        Move m = line.pv[made];
+        if (!MoveList<LEGAL>(pos).contains(m))
+            break;
+        pos.do_move(m, states[made]);
+        ++made;
+        Value v = VALUE_NONE;
+        if (pos.rule_judge(v, int(made)) || v != VALUE_NONE)
+            break;
+        MoveList<LEGAL> replies(pos);
+        if (!replies.size())
+            break;
+        if (mode == 1)
+        {
+            out = {int(replies.size()), 0};
+            for (Move reply : replies)
+                out.y += pos.see_ge(reply);
+        }
+        else if (made == length)
+        {
+            out = {pos.count<ROOK>(us) + pos.count<KNIGHT>(us) + pos.count<CANNON>(us), 0};
+            auto attackers = pos.pieces(us, ROOK, KNIGHT, CANNON, PAWN);
+            out.y = popcount(attackers & HalfBB[~us]);
+        }
+    }
+    while (made)
+        pos.undo_move(line.pv[--made]);
+    return out;
+}
+
+// Bias is measured in half-logit units; +1 favors PV2, -1 favors PV1.
+int preference(int mode, Features first, Features second) {
+    if (first.x < 0 || second.x < 0)
+        return 0;
+    if (mode == 1 && std::min(first.x, second.x) >= 2 && std::abs(first.y - second.y) >= 3)
+        return first.y > second.y ? 1 : -1;
+    if (mode == 2)
+    {
+        if (second.x >= first.x && second.y > first.y)
+            return 1;
+        if (first.x >= second.x && first.y > second.y)
+            return -1;
+    }
+    return 0;
 }
 
 // A reproducible uniform variate, independent of thread scheduling and search time.
@@ -155,12 +217,23 @@ int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts
                        && top <= int(opts["LabMaxTopCp"])
                        && gap >= 0 && gap <= int(opts["LabNearEqualCp"])
                        && safe_second(pos, lines[1].pv[0]);
-    const double delta = (b - a) * int(opts["LabPolicyWeight"]) / 100. - double(gap) / int(opts["LabTau"]);
+    const int mode = opts["LabPractical"];
+    Features first, second;
+    if (eligible && (mode == 1 || mode == 2))
+    {
+        first = measure(pos, lines[0], mode);
+        second = measure(pos, lines[1], mode);
+    }
+    const int bias = preference(mode, first, second);
+    const double delta = (b - a) * int(opts["LabPolicyWeight"]) / 100.
+                       - double(gap) / int(opts["LabTau"]) + 0.5 * bias;
     const double p2 = eligible ? 1. / (1. + std::exp(-std::clamp(delta, -60., 60.))) : 0.;
     const int pick = draw(uint64_t(pos.key()) ^ uint64_t(int(opts["LabSeed"]))) < p2;
     sync_cout << "info string lab policy=1 eligible=" << int(eligible) << " pick=" << pick
               << " i=" << i << " j=" << j << " a=" << a << " b=" << b << " p2=" << p2
-              << " majors=" << majors << sync_endl;
+              << " majors=" << majors << " bias=" << bias
+              << " x1=" << first.x << " y1=" << first.y << " x2=" << second.x
+              << " y2=" << second.y << sync_endl;
     return pick;
 }
 }  // namespace Stockfish::Lab

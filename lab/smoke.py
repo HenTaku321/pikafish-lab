@@ -144,6 +144,32 @@ def check_horizon_checks(engine):
     engine.configure(LabQuietChecks=0, LabFullRootDepth=0)
 
 
+def check_practical(engine):
+    from .match import Policy, trace_pick
+    from .screen import BASE
+    from dataclasses import replace
+
+    def probe(policy, hist):
+        engine.configure(**policy.options())
+        line = search(engine, hist, 8)
+        trace_pick(line, policy)
+        return [(v['pv'], v.get('cp'), v.get('mate')) for v in line['pv']]
+
+    for hist in ([], ['b2e2']):
+        normal = probe(BASE, hist)
+        for mode in (1, 2, 3):
+            assert probe(replace(BASE, practical=mode), hist) == normal
+        assert probe(BASE, hist) == normal
+    engine.configure(**replace(BASE, practical=3).options())
+    engine.send('ucinewgame')
+    engine.send('position fen r2ak4/4a4/9/9/9/9/9/9/4A4/R3KA3 w - - 0 55')
+    engine.send('go depth 10')
+    line = parse_search(engine.until('bestmove'), 10, 2)
+    trace_pick(line, replace(BASE, practical=3))
+    assert line['practical']['restored'] > 0, line
+    engine.configure(**Policy('B').options())
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -216,6 +242,7 @@ def check(binary, net):
             assert [(v['pv'], v.get('cp'), v.get('mate')) for v in styled['pv']] == [
                 (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
             check_root_verification(engine)
+            check_practical(engine)
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)
@@ -224,7 +251,7 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck and horizon checks OK')
+              'tension, root recheck, practical and horizon checks OK')
 
 
 if __name__ == '__main__':

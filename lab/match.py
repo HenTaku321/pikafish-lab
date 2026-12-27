@@ -25,6 +25,7 @@ class Policy:
     tension: int = 0
     root_recheck: int = 0
     quiet_checks: int = 0
+    practical: int = 0
 
     def __post_init__(self):
         if self.group not in ('A', 'B') or not (1 <= self.pressure <= 96 and 1 <= self.weight <= 400
@@ -32,7 +33,8 @@ class Policy:
                 and 1 <= self.tau <= 64 and 0 <= self.initiative <= 2
                 and self.full_root_depth in (0, 1) and self.natural_clock in (0, 1)
                 and self.tension in (0, 1) and self.root_recheck in (0, 1)
-                and self.root_recheck <= self.full_root_depth and self.quiet_checks in (0, 1)):
+                and self.root_recheck <= self.full_root_depth and self.quiet_checks in (0, 1)
+                and type(self.practical) is int and 0 <= self.practical <= 3):
             raise ValueError('Invalid experiment parameters')
 
     def options(self):
@@ -40,7 +42,7 @@ class Policy:
                     LabMaxTopCp=self.top, LabTau=self.tau, LabInitiative=self.initiative,
                     LabFullRootDepth=self.full_root_depth, LabNaturalClock=self.natural_clock,
                     LabTension=self.tension, LabRootRecheck=self.root_recheck,
-                    LabQuietChecks=self.quiet_checks,
+                    LabQuietChecks=self.quiet_checks, LabPractical=self.practical,
                     LabPolicyWeight=self.weight if self.group == 'B' else 0)
 
 
@@ -53,6 +55,37 @@ def check_line(line, depth, width):
         raise ValueError('Inconsistent search result')
 
 
+def check_practical(line, mode):
+    info = line.get('practical')
+    if (not isinstance(info, dict) or info.keys() != {'mode', 'restored'}
+            or any(type(x) is not int for x in info.values()) or info['mode'] != mode
+            or not 0 <= info['restored'] <= max(v['n'] for v in line['pv'])
+            or (mode != 3 and info['restored'])):
+        raise ValueError('Missing or inconsistent practical trace')
+
+
+def check_bias(trace, mode, eligible):
+    try:
+        bias, x, y, u, v = (int(trace[k]) for k in ('bias', 'x1', 'y1', 'x2', 'y2'))
+    except (KeyError, TypeError, ValueError) as err:
+        raise ValueError('Invalid practical policy trace') from err
+    active = eligible and mode in (1, 2)
+    for a, b in ((x, y), (u, v)):
+        if (a, b) == (-1, -1):
+            continue
+        if not active or not (0 <= b <= a <= 256 if mode == 1 else 0 <= a <= 6 and 0 <= b <= 11):
+            raise ValueError('Invalid practical features')
+    expected = 0
+    if active and min(x, u) >= 0:
+        if mode == 1 and min(x, u) >= 2 and abs(y - v) >= 3:
+            expected = 1 if y > v else -1
+        if mode == 2:
+            expected = int(u >= x and v > y) - int(x >= u and y > v)
+    if bias != expected:
+        raise ValueError('Inconsistent practical bias')
+    return bias
+
+
 def trace_pick(line, policy):
     check_root_depth(line, policy.full_root_depth)
     check_root_recheck(line, policy.root_recheck)
@@ -61,6 +94,7 @@ def trace_pick(line, policy):
     clock = check_natural_clock(line, policy.natural_clock)
     if clock['count'] >= 100 or clock['other'] > 100:
         raise ValueError('Natural clock disagrees with the live referee position')
+    check_practical(line, policy.practical)
     trace = line.get('trace')
     if policy.group == 'A':
         if trace is not None or line['best'] != line['pv'][0]['pv'][0]:
@@ -76,11 +110,21 @@ def trace_pick(line, policy):
             or not all(math.isfinite(float(trace[k])) for k in ('a', 'b'))
             or pick >= len(line['pv']) or line['best'] != line['pv'][pick]['pv'][0]):
         raise ValueError('Inconsistent human policy trace')
+    bias = check_bias(trace, policy.practical, eligible)
+    if majors > 4 and line['practical']['restored']:
+        raise ValueError('Endgame reduction outside material gate')
     if eligible:
+        if len(line['pv']) < 2 or any('cp' not in pv for pv in line['pv'][:2]):
+            raise ValueError('Policy needs two non-mating lines')
         top, second = line['pv'][:2]
         if (not 0 <= top['cp'] <= policy.top or not 0 <= top['cp'] - second['cp'] <= policy.gap
                 or not 0 <= int(trace['i']) < 2086 or not 0 <= int(trace['j']) < 2086):
             raise ValueError('Policy exceeded near-equality bounds')
+        if policy.practical in (1, 2):
+            delta = ((float(trace['b']) - float(trace['a'])) * policy.weight / 100
+                     - (top['cp'] - second['cp']) / policy.tau + 0.5 * bias)
+            if abs(p2 - 1 / (1 + math.exp(-max(-60, min(60, delta))))) > 0.0005:
+                raise ValueError('Practical probability mismatch')
     return bool(pick)
 
 
@@ -111,6 +155,8 @@ def trial_move(history, search, ask, policy, stats):
         line = search(history, width)
         check_line(line, DEPTH, width)
         picked = trace_pick(line, policy)
+        stats['nodes'] += max(v['n'] for v in line['pv'])
+        stats['restored'] += line['practical']['restored']
         stats['ms'] += max(v['t'] for v in line['pv'])
         info = ask(history=history, pv=line['pv'], depth=DEPTH, multiPv=width,
                    avoidRepetition=True, forcePv1=True, preferAdjudicatedDraw=True)
@@ -122,6 +168,7 @@ def trial_move(history, search, ask, policy, stats):
         stats['sparse_turns'] += int(line['trace']['majors']) <= 2
         stats['eligible'] += int(line['trace']['eligible'])
         stats['picked'] += picked
+        stats['biased'] += int(line['trace']['bias']) != 0
     choice = select(line, info, picked)
     if choice is None:
         count = info['legalCount']
@@ -167,7 +214,8 @@ def play(game, prefix, side, fixed, search, ask, goal, policy=None, tick=None):
             out = dict(hist=history, winner=winner, reason=reason, result=result, decisions=decisions,
                        end_score_cp=end_score, turns=stats['turns'], ms=stats['ms'], alt=stats['alt'],
                        quiet_alt=stats['quiet_alt'], policy={k: v for k, v in stats.items()
-                       if k in ('inferences', 'eligible', 'picked', 'sparse_turns') or k.startswith('gap_')})
+                       if k in ('inferences', 'eligible', 'picked', 'sparse_turns', 'nodes', 'restored', 'biased')
+                       or k.startswith('gap_')})
             goal.validate(out, side, prefix)
             return out
         if not our_turn:

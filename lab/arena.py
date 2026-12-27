@@ -200,6 +200,23 @@ def open_holdout(arm):
 
 
 def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None):
+    # Release judge and SQLite handles before replaying all main pairs. No
+    # blind reservation or manifest access until the live B report is verified.
+    b = next((p for p in policies if p.group == 'B'), None)
+    if b and not replay and limit is None:
+        model = checked_model(model)
+        reports = _matches(binary, policies, model, False, 100, on_pair)
+        live = next(r for r in reports if r['group'] == 'B')
+        if not live['main_ok']:
+            return reports
+        verified, = _matches(binary, [b], model, True, 100, None)
+        if (not verified['main_ok'] or verified['version'] != live['version']
+                or any(verified[k]['main'] != live[k]['main'] for k in ('counts', 'policy'))):
+            raise ValueError('Main replay failed before blind reservation')
+    return _matches(binary, policies, model, replay, limit, on_pair)
+
+
+def _matches(binary, policies, model, replay, limit, on_pair):
     goal, fixtures = kit.verify_kit()
     if any(p.group == 'B' for p in policies):
         model = checked_model(model)
@@ -313,6 +330,7 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
 
 
 def arguments(parser):
+    parser.add_argument('--practical', type=int, choices=range(4), default=0)
     parser.add_argument('--pressure', type=int, default=24)
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
@@ -336,6 +354,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative,
                        full_root_depth=args.full_root_depth, natural_clock=args.natural_clock,
-                       tension=args.tension, root_recheck=args.root_recheck, quiet_checks=args.quiet_checks)
+                       tension=args.tension, root_recheck=args.root_recheck, quiet_checks=args.quiet_checks,
+                       practical=args.practical)
                 for group in args.group]
     print(json.dumps(matches(build(), policies, args.model, args.replay, args.limit)))
