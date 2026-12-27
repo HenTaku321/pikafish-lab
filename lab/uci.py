@@ -5,6 +5,7 @@ import re
 import subprocess
 
 ICCS = re.compile('[a-i][0-9][a-i][0-9]')
+ROOT_DEPTH_FIELDS = {'target', 'min', 'lines', 'attempts', 'full'}
 
 
 class Engine:
@@ -77,10 +78,19 @@ class Engine:
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
+    root_depth = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
             trace = dict(item.split('=', 1) for item in line.split()[3:])
+            continue
+        if line.startswith('info string lab-root-depth '):
+            fields = line.split()[3:]
+            parsed = dict(item.split('=', 1) for item in fields)
+            if (root_depth is not None or len(fields) != len(ROOT_DEPTH_FIELDS)
+                    or parsed.keys() != ROOT_DEPTH_FIELDS):
+                raise ValueError('Malformed or duplicate root depth trace')
+            root_depth = {key: int(value) for key, value in parsed.items()}
             continue
         if line.startswith('bestmove '):
             best = line.split()[1]
@@ -106,7 +116,21 @@ def parse_search(lines, depth, multi):
     if (not pv or list(sorted(rows)) != list(range(1, len(pv) + 1)) or len(pv) > multi
             or len(set(v['pv'][0] for v in pv)) != len(pv) or best not in {v['pv'][0] for v in pv}):
         raise ValueError('Missing or inconsistent UCI lines')
-    return dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
+    result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
+    if root_depth is not None:
+        result['root_depth'] = root_depth
+    return result
+
+
+def check_root_depth(line, full):
+    """Validate the trial engine's last root iteration, including cached searches."""
+    record = line.get('root_depth')
+    if (not isinstance(record, dict) or record.keys() != ROOT_DEPTH_FIELDS
+            or any(type(v) is not int for v in record.values())
+            or record['target'] != line['dep'] or record['lines'] != len(line['pv'])
+            or not 1 <= record['min'] <= record['target'] or record['attempts'] < record['lines']
+            or record['full'] != full or (full and record['min'] != record['target'])):
+        raise ValueError('Missing or inconsistent root depth trace')
 
 
 def search(engine, history, depth, multi=2):

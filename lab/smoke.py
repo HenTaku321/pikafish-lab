@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import Engine, ICCS, parse_search, search
+from .uci import Engine, ICCS, check_root_depth, parse_search, search
 from . import model
 
 
@@ -37,6 +37,7 @@ def check(binary, net):
                 x[0, model.features(board, black)] = 1
                 logits = model.forward(weights, x)[-1][0]
                 out = search(engine, hist, 5)
+                check_root_depth(out, 0)
                 trace = out['trace']
                 assert trace['policy'] == '1' and trace['majors'] == '12'
                 assert out['best'] == out['pv'][int(trace['pick'])]['pv'][0]
@@ -64,6 +65,16 @@ def check(binary, net):
                 # Style may choose a different move, but must not alter scores.
                 for x, y in zip(styled['pv'], control['pv'], strict=True):
                     assert x['pv'] == y['pv'] and x.get('cp') == y.get('cp')
+            engine.configure(LabInitiative=0, LabFullRootDepth=1, LabPolicyWeight=100)
+            styled = search(engine, [], 7)
+            engine.configure(LabPolicyWeight=0)
+            control = search(engine, [], 7)
+            check_root_depth(styled, 1)
+            check_root_depth(control, 1)
+            assert styled['trace']['policy'] == '1' and control['trace'] is None
+            assert styled['root_depth'] == control['root_depth']
+            assert [(v['pv'], v.get('cp'), v.get('mate')) for v in styled['pv']] == [
+                (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)
@@ -71,7 +82,7 @@ def check(binary, net):
                 assert 'ERROR LabPolicyFile' in str(error)
             else:
                 raise AssertionError('Bad weights accepted')
-        print('UCI, legal masks, dual-side C++/NumPy logits and seeded search OK')
+        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search and root depth OK')
 
 
 if __name__ == '__main__':

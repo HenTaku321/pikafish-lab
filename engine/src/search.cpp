@@ -313,6 +313,7 @@ bool Search::Worker::iterative_deepening() {
     if (Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
     const int pressure = options["LabPressure"];
+    const bool fullRootDepth = int(options["LabFullRootDepth"]) != 0;
     labInitiative = Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
 
     multiPV = std::min(multiPV, rootMoves.size());
@@ -332,6 +333,10 @@ bool Search::Worker::iterative_deepening() {
            && !(limits.depth && mainThread && rootDepth >= limits.depth))
     {
         rootDepth++;
+        const bool finalIteration = limits.depth && rootDepth == limits.depth;
+        const bool keepRootDepth  = finalIteration && fullRootDepth;
+        Depth      minRootDepth   = rootDepth;
+        usize      rootAttempts   = 0;
 
         // Age out PV variability metric and signal the start of a new iteration
         if (mainThread)
@@ -387,8 +392,18 @@ bool Search::Worker::iterative_deepening() {
             {
                 // Adjust the effective depth searched, but ensure at least one
                 // effective increment for every four searchAgain steps (see issue #2717).
-                Depth adjustedDepth = std::max(1, rootDepth - failedHighCnt - failHighRecovery
-                                                    - 3 * (searchAgainCounter + 1) / 4);
+                // Fixed-depth experiment: keep the final root call at the requested
+                // depth on every aspiration retry, for every PV. Internal reductions
+                // and all preceding iterations retain their normal behavior.
+                const Depth adjustedDepth = keepRootDepth
+                                            ? rootDepth
+                                            : std::max(1, rootDepth - failedHighCnt - failHighRecovery
+                                                            - 3 * (searchAgainCounter + 1) / 4);
+                if (mainThread && finalIteration)
+                {
+                    minRootDepth = std::min(minRootDepth, adjustedDepth);
+                    ++rootAttempts;
+                }
                 bestValue           = search<Root>(rootPos, ss, alpha, beta, adjustedDepth, false);
 
                 // Bring the best move to the front. It is critical that sorting
@@ -502,6 +517,13 @@ bool Search::Worker::iterative_deepening() {
             if (threads.stop)
                 break;
         }
+
+        // This measures the depth passed to the root, not seldepth or the
+        // depth of every subtree. Report it only after completing all PVs.
+        if (mainThread && finalIteration && !threads.stop && pvIdx == multiPV)
+            sync_cout << "info string lab-root-depth target=" << rootDepth << " min=" << minRootDepth
+                      << " lines=" << multiPV << " attempts=" << rootAttempts
+                      << " full=" << int(keepRootDepth) << sync_endl;
 
         const bool forgottenMate = lastBestMoveScore != -VALUE_INFINITE
                                 && is_decisive(lastBestMoveScore)

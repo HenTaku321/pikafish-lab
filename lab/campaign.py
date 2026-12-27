@@ -39,7 +39,8 @@ def experiment(binary, model, policies, expand, progress):
     # Give the main set priority. Do not open the blind set during a partial run.
     target = 1 if expand else None
     while True:
-        progress('matches', target=target, pressure=policies[0].pressure, initiative=policies[0].initiative)
+        progress('matches', target=target, pressure=policies[0].pressure, initiative=policies[0].initiative,
+                 full_root_depth=policies[0].full_root_depth)
         reports = arena.matches(binary, policies, model, limit=target)
         b = next(r for r in reports if r['group'] == 'B')
         progress('results', reports=reports)
@@ -60,18 +61,18 @@ def experiment(binary, model, policies, expand, progress):
             target = None
 
 
-def scan(pressures, initiatives, weight, tau):
+def scan(pressures, initiatives, weight, tau, full_root_depth=0):
     if (not initiatives or not pressures or len(set(initiatives)) != len(initiatives)
             or len(set(pressures)) != len(pressures) or min(len(pressures), len(initiatives)) != 1):
         raise ValueError('Require unique levels and vary only one of --pressures or --initiatives')
-    return [[Policy(g, p, weight, tau=tau, initiative=i) for g in 'BA']
+    return [[Policy(g, p, weight, tau=tau, initiative=i, full_root_depth=full_root_depth) for g in 'BA']
             for p, i in product(pressures, initiatives)]
 
 
-def campaign(binary, pressures, weight, tau, size, expand, require_sample, initiatives=(0,)):
-    rounds = scan(pressures, initiatives, weight, tau)
+def campaign(binary, pressures, weight, tau, size, expand, require_sample, initiatives=(0,), full_root_depth=0):
+    rounds = scan(pressures, initiatives, weight, tau, full_root_depth)
     plan = dict(commit=binary.parent.name, binary=digest(binary), pressures=list(pressures),
-                initiatives=list(initiatives),
+                initiatives=list(initiatives), full_root_depth=full_root_depth,
                 weight=weight, tau=tau, size=size, expand=expand)
     folder = STATE / 'campaigns' / fingerprint(plan)
     folder.mkdir(parents=True, exist_ok=True)
@@ -135,6 +136,8 @@ if __name__ == '__main__':
     parser.add_argument('--pressures', type=int, nargs='+', default=[24, 48, 12])
     parser.add_argument('--initiatives', type=int, nargs='+', choices=(0, 1, 2), default=[0],
                         help='one level, or a predeclared scan with one fixed pressure')
+    parser.add_argument('--full-root-depth', type=int, choices=(0, 1), default=0,
+                        help='keep the requested root depth on all final-iteration aspiration retries')
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
     parser.add_argument('--size', type=int, default=1000)
@@ -145,12 +148,12 @@ if __name__ == '__main__':
     if args.size < 1000:
         parser.error('Need >= 1000 games')
     try:
-        scan(args.pressures, args.initiatives, args.weight, args.tau)
+        scan(args.pressures, args.initiatives, args.weight, args.tau, args.full_root_depth)
     except ValueError as error:
         parser.error(str(error))
     binary = build()
     if args.expect_commit and args.expect_commit != binary.parent.name:
         parser.error('Checkout changed after scheduling')
     if not campaign(binary, args.pressures, args.weight, args.tau, args.size, args.expand,
-                    args.require_sample, args.initiatives):
+                    args.require_sample, args.initiatives, args.full_root_depth):
         raise SystemExit(1)

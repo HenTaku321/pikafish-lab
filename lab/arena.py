@@ -290,6 +290,7 @@ def arguments(parser):
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
     parser.add_argument('--initiative', type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument('--full-root-depth', type=int, choices=(0, 1), default=0)
 
 
 if __name__ == '__main__':
@@ -300,6 +301,7 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=Path)
     arguments(parser)
     args = parser.parse_args()
-    policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative)
+    policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative,
+                       full_root_depth=args.full_root_depth)
                 for group in args.group]
     print(json.dumps(matches(build(), policies, args.model, args.replay, args.limit)))

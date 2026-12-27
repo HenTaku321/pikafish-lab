@@ -56,6 +56,21 @@ LabInitiative 默认是 0（不调整晚着缩减）。1 和 2 在非简化根�
 单独复盘用 arena 的 --initiative 和 --pressure 指定对应参数。配对时全局 progress.txt 显示 B 组，
 A 组仍有独立记录。
 
+### 末轮根深度对照
+
+原搜索在窗口重搜时可能缩减传给根搜索的深度，UCI 的 `depth` 仍是迭代编号。
+`LabFullRootDepth=1` 仅在固定深度的最后一轮，让各条 PV 的每次窗口重搜都使用请求的根深度。
+它不增加迭代上限，不关闭树内的剪枝或缩减，也不改变评估、真人权重、对手或裁判。
+默认值是 0，保留原缩深。两组使用同一开关值。
+
+~~~sh
+./run --background campaign --require-sample --pressures 48 --initiatives 2 --full-root-depth 1 --expect-commit "$(git rev-parse HEAD)"
+~~~
+
+赛场把 `info string lab-root-depth` 记录到搜索缓存，核对目标根深度、实际最小根深度、完成线数和搜索次数；
+开启后如最小根深度不等于请求值，则停止并报错。该记录不是 `seldepth`，也不承诺每个分支都搜索到同一深度。
+复盘时沿用同一 `--full-root-depth` 参数。新版本独立从第 1 局开始，不能与旧纪录合并计分。
+
 ### 单独运行各阶段
 
 ~~~sh

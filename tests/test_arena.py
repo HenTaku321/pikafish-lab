@@ -13,7 +13,8 @@ def line(pick=0, width=2, depth=17):
     moves = ['b0c2', 'h0g2', 'b2e2', 'h2e2'][:width]
     pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth) for i, m in enumerate(moves)]
     trace = dict(policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
-    return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace)
+    return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace,
+                root_depth=dict(target=depth, min=depth, lines=len(pv), attempts=len(pv), full=0))
 
 
 def ruling(**updates):
@@ -88,13 +89,22 @@ class ArenaTests(unittest.TestCase):
 
     def test_no_silent_fallback(self):
         self.assertTrue(trace_pick(line(1), Policy('B')))
+        for group in ('A', 'B'):
+            candidate = line()
+            if group == 'A':
+                candidate['trace'] = None
+            with self.assertRaisesRegex(ValueError, 'root depth trace'):
+                trace_pick(candidate, Policy(group, full_root_depth=1))
+            candidate['root_depth']['full'] = 1
+            self.assertFalse(trace_pick(candidate, Policy(group, full_root_depth=1)))
         for value, policy in [(line(1), Policy('A')), (line() | {'trace': None}, Policy('B')),
                               (line(1), Policy('B', gap=2)), (line(1), Policy('B', top=18)),
                               (line(1) | {'best': 'b0c2'}, Policy('B'))]:
             with self.assertRaises(ValueError):
                 trace_pick(value, policy)
         self.assertFalse(trace_pick(line() | {'trace': None}, Policy('A')))
-        for args in [dict(weight=0), dict(pressure=97), dict(tau=0), dict(top=41), dict(gap=7)]:
+        for args in [dict(weight=0), dict(pressure=97), dict(tau=0), dict(top=41), dict(gap=7),
+                     dict(full_root_depth=2)]:
             with self.assertRaises(ValueError):
                 Policy('B', **args)
 
@@ -167,6 +177,7 @@ class ArenaTests(unittest.TestCase):
         root = arms()[1].root
         self.assertNotEqual(root, Round(Policy('B', tau=3), {}, self.model, base=self.root).root)
         self.assertNotEqual(root, Round(Policy('B', initiative=1), {}, self.model, base=self.root).root)
+        self.assertNotEqual(root, Round(Policy('B', full_root_depth=1), {}, self.model, base=self.root).root)
         self.model.write_bytes(b'new')
         self.assertNotEqual(root, arms()[1].root)
         (arms()[0].root / 'main/003.json').write_text(json.dumps({}))
