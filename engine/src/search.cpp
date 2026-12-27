@@ -1315,13 +1315,14 @@ moves_loop:  // When in check, search starts here
         // our first three PV turns, never extend beyond the unreduced search.
         // No move bonus is added to the evaluated or reported PV scores.
         if (PvNode && labInitiative && ss->ply <= 4 && ss->ply % 2 == 0 && depth >= 5
-            && moveCount > 1 && !ss->inCheck && !capture && r >= 1024)
+            && newDepth >= 2 && moveCount > 1 && !ss->inCheck && !capture && r >= 2048)
         {
             PieceType pt = type_of(movedPiece);
             bool enters = (pt == ROOK || pt == KNIGHT || pt == CANNON || pt == PAWN)
                        && (HalfBB[us] & move.from_sq()) && (HalfBB[~us] & move.to_sq());
             if (givesCheck || enters)
-                r = std::max(0, r - 1024 * labInitiative);
+                // The PV-node term below adds one ply back.
+                r = std::max(1024, r - 1024 * labInitiative);
         }
 
         // Apply the computed LMR
