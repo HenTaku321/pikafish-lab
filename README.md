@@ -100,6 +100,22 @@ A 组仍有独立记录。
 
 对照从第 1 局开始，复盘须使用相同参数；本开关不是棋力提升的保证。
 
+### 末轮靠后根着复搜对照
+
+锁定根调用深度并不取消靠后根着的浅搜。`LabRootRecheck=1` 需同时启用 `LabFullRootDepth=1`：
+只在固定深度末轮，对已缩深且离零窗门槛不超过 32 个引擎内部评分单位的非决定性 fail-low 着法，
+用未作该次缩减的子深度复搜。前两条 PV 各最多复搜两个不同根着，窗口重试不重置预算；
+只有过门槛才继续原 PV 搜索。默认关闭。不增加迭代深度、不加分、不改变 NNUE、真人模型、对手或裁判。
+
+赛场和缓存复盘校验 `lab-root-lmr` 与 `lab-root-recheck` 记录；后者包含两条 PV 的复搜次数、
+过门槛次数和复搜节点数，不把过门槛视为换着或棋力提升。两组使用同一开关值：
+
+~~~sh
+./run --background campaign --require-sample --pressures 48 --initiatives 2 --full-root-depth 1 --natural-clock 1 --tension 1 --root-recheck 1 --expect-commit "$(git rev-parse HEAD)"
+~~~
+
+复盘同轮须加 `--root-recheck 1`。新轮从第 1 局开始，不合并旧轮结果。
+
 ### 单独运行各阶段
 
 ~~~sh

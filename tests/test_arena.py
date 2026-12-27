@@ -11,10 +11,12 @@ from lab.match import Policy, play, select, trace_pick, trial_move
 
 def line(pick=0, width=2, depth=17):
     moves = ['b0c2', 'h0g2', 'b2e2', 'h2e2'][:width]
-    pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth) for i, m in enumerate(moves)]
+    pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth, n=5000) for i, m in enumerate(moves)]
     trace = dict(policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
     return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace,
                 root_depth=dict(target=depth, min=depth, lines=len(pv), attempts=len(pv), full=0),
+                root_lmr=dict(reduced=0, low=0, near=0, maxcut=0, nodes=0),
+                root_recheck=dict(enabled=0, first=0, second=0, raised=0, nodes=0),
                 natural_clock=dict(enabled=0, count=0, other=0), tension=dict(enabled=0))
 
 
@@ -117,6 +119,15 @@ class ArenaTests(unittest.TestCase):
                 trace_pick(candidate, Policy(group, tension=1))
             candidate['tension']['enabled'] = 1
             self.assertFalse(trace_pick(candidate, Policy(group, tension=1)))
+        for group in ('A', 'B'):
+            candidate = line()
+            if group == 'A':
+                candidate['trace'] = None
+            candidate['root_depth']['full'] = 1
+            with self.assertRaisesRegex(ValueError, 'root recheck trace'):
+                trace_pick(candidate, Policy(group, full_root_depth=1, root_recheck=1))
+            candidate['root_recheck']['enabled'] = 1
+            self.assertFalse(trace_pick(candidate, Policy(group, full_root_depth=1, root_recheck=1)))
         for value, policy in [(line(1), Policy('A')), (line() | {'trace': None}, Policy('B')),
                               (line(1), Policy('B', gap=2)), (line(1), Policy('B', top=18)),
                               (line(1) | {'best': 'b0c2'}, Policy('B'))]:
@@ -124,7 +135,8 @@ class ArenaTests(unittest.TestCase):
                 trace_pick(value, policy)
         self.assertFalse(trace_pick(line() | {'trace': None}, Policy('A')))
         for args in [dict(weight=0), dict(pressure=97), dict(tau=0), dict(top=41), dict(gap=7),
-                     dict(full_root_depth=2), dict(natural_clock=2), dict(tension=2)]:
+                     dict(full_root_depth=2), dict(natural_clock=2), dict(tension=2),
+                     dict(root_recheck=1), dict(full_root_depth=1, root_recheck=2)]:
             with self.assertRaises(ValueError):
                 Policy('B', **args)
 
@@ -198,6 +210,9 @@ class ArenaTests(unittest.TestCase):
         self.assertNotEqual(root, Round(Policy('B', tau=3), {}, self.model, base=self.root).root)
         self.assertNotEqual(root, Round(Policy('B', initiative=1), {}, self.model, base=self.root).root)
         self.assertNotEqual(root, Round(Policy('B', full_root_depth=1), {}, self.model, base=self.root).root)
+        self.assertNotEqual(
+            Round(Policy('B', full_root_depth=1), {}, self.model, base=self.root).root,
+            Round(Policy('B', full_root_depth=1, root_recheck=1), {}, self.model, base=self.root).root)
         self.model.write_bytes(b'new')
         self.assertNotEqual(root, arms()[1].root)
         (arms()[0].root / 'main/003.json').write_text(json.dumps({}))

@@ -111,6 +111,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add("LabPressure", Option(24, 0, 96));
     options.add("LabInitiative", Option(0, 0, 2));
     options.add("LabFullRootDepth", Option(0, 0, 1));
+    options.add("LabRootRecheck", Option(0, 0, 1));
     options.add("LabNaturalClock", Option(0, 0, 1, [this](const Option&) -> std::optional<std::string> {
         search_clear();
         return std::nullopt;

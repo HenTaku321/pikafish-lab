@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import (Engine, ICCS, check_natural_clock, check_root_depth, check_root_lmr, check_tension,
-                  parse_search, search)
+from .uci import (Engine, ICCS, check_natural_clock, check_root_depth, check_root_lmr, check_root_recheck,
+                  check_tension, parse_search, search)
 from . import model
 
 
@@ -84,6 +84,29 @@ def check_material_tension(engine):
     engine.configure(LabTension=0, LabNaturalClock=0, LabPressure=24)
 
 
+def check_root_verification(engine):
+    def at_depth(on, policy):
+        engine.configure(LabRootRecheck=on, LabPolicyWeight=policy)
+        line = search(engine, [], 17)
+        check_root_depth(line, 1)
+        check_root_recheck(line, on)
+        return line
+
+    def stable(line):
+        return dict(line, pv=[{k: v for k, v in pv.items() if k != 't'} for pv in line['pv']])
+
+    engine.configure(LabFullRootDepth=1, LabPressure=48, LabInitiative=2, LabNaturalClock=1, LabTension=1)
+    off = at_depth(0, 0)
+    assert off['root_lmr']['near'] > 0
+    on = at_depth(1, 0)
+    report = on['root_recheck']
+    assert report['first'] + report['second'] > 0
+    styled = at_depth(1, 100)
+    assert styled['root_recheck'] == report and styled['trace']['policy'] == '1'
+    assert stable(dict(on, best=styled['best'], trace=styled['trace'])) == stable(styled)
+    assert stable(at_depth(0, 0)) == stable(off)
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -154,6 +177,7 @@ def check(binary, net):
             assert styled['root_depth'] == control['root_depth']
             assert [(v['pv'], v.get('cp'), v.get('mate')) for v in styled['pv']] == [
                 (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
+            check_root_verification(engine)
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)
@@ -161,7 +185,7 @@ def check(binary, net):
                 assert 'ERROR LabPolicyFile' in str(error)
             else:
                 raise AssertionError('Bad weights accepted')
-        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock and tension OK')
+        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, tension and root recheck OK')
 
 
 if __name__ == '__main__':

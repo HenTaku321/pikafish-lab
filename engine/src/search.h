@@ -356,6 +356,14 @@ class Worker {
         Depth maxReduction;
         u64   nodes;
     } labRootLmr{};
+    static constexpr usize LAB_ROOT_RECHECK_LIMIT = 2;
+    struct {
+        bool enabled;
+        std::array<usize, 2> counts;
+        usize raised;
+        u64   nodes;
+        ValueList<Move, LAB_ROOT_RECHECK_LIMIT> tried;
+    } labRootRecheck{};
 
     Position  rootPos;
     StateInfo rootState;

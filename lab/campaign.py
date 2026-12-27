@@ -41,7 +41,7 @@ def experiment(binary, model, policies, expand, progress):
     while True:
         progress('matches', target=target, pressure=policies[0].pressure, initiative=policies[0].initiative,
                  full_root_depth=policies[0].full_root_depth, natural_clock=policies[0].natural_clock,
-                 tension=policies[0].tension)
+                 tension=policies[0].tension, root_recheck=policies[0].root_recheck)
         reports = arena.matches(binary, policies, model, limit=target)
         b = next(r for r in reports if r['group'] == 'B')
         progress('results', reports=reports)
@@ -62,21 +62,21 @@ def experiment(binary, model, policies, expand, progress):
             target = None
 
 
-def scan(pressures, initiatives, weight, tau, full_root_depth=0, natural_clock=0, tension=0):
+def scan(pressures, initiatives, weight, tau, full_root_depth=0, natural_clock=0, tension=0, root_recheck=0):
     if (not initiatives or not pressures or len(set(initiatives)) != len(initiatives)
             or len(set(pressures)) != len(pressures) or min(len(pressures), len(initiatives)) != 1):
         raise ValueError('Require unique levels and vary only one of --pressures or --initiatives')
     return [[Policy(g, p, weight, tau=tau, initiative=i, full_root_depth=full_root_depth,
-                    natural_clock=natural_clock, tension=tension) for g in 'BA']
+                    natural_clock=natural_clock, tension=tension, root_recheck=root_recheck) for g in 'BA']
             for p, i in product(pressures, initiatives)]
 
 
 def campaign(binary, pressures, weight, tau, size, expand, require_sample, initiatives=(0,),
-             full_root_depth=0, natural_clock=0, tension=0):
-    rounds = scan(pressures, initiatives, weight, tau, full_root_depth, natural_clock, tension)
+             full_root_depth=0, natural_clock=0, tension=0, root_recheck=0):
+    rounds = scan(pressures, initiatives, weight, tau, full_root_depth, natural_clock, tension, root_recheck)
     plan = dict(commit=binary.parent.name, binary=digest(binary), pressures=list(pressures),
                 initiatives=list(initiatives), full_root_depth=full_root_depth, natural_clock=natural_clock,
-                tension=tension, weight=weight, tau=tau, size=size, expand=expand)
+                tension=tension, root_recheck=root_recheck, weight=weight, tau=tau, size=size, expand=expand)
     folder = STATE / 'campaigns' / fingerprint(plan)
     folder.mkdir(parents=True, exist_ok=True)
     freeze(folder / 'plan.json', plan)
@@ -145,6 +145,8 @@ if __name__ == '__main__':
                         help='predict the fixed referee natural-draw clock inside the trial search')
     parser.add_argument('--tension', type=int, choices=(0, 1), default=0,
                         help='prefer retaining attacking material in balanced positions')
+    parser.add_argument('--root-recheck', type=int, choices=(0, 1), default=0,
+                        help='verify close reduced root fail-lows; requires --full-root-depth 1')
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
     parser.add_argument('--size', type=int, default=1000)
@@ -156,7 +158,7 @@ if __name__ == '__main__':
         parser.error('Need >= 1000 games')
     try:
         scan(args.pressures, args.initiatives, args.weight, args.tau, args.full_root_depth,
-             args.natural_clock, args.tension)
+             args.natural_clock, args.tension, args.root_recheck)
     except ValueError as error:
         parser.error(str(error))
     binary = build()
@@ -164,5 +166,5 @@ if __name__ == '__main__':
         parser.error('Checkout changed after scheduling')
     if not campaign(binary, args.pressures, args.weight, args.tau, args.size, args.expand,
                     args.require_sample, args.initiatives, args.full_root_depth, args.natural_clock,
-                    args.tension):
+                    args.tension, args.root_recheck):
         raise SystemExit(1)

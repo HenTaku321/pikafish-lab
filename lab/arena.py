@@ -293,6 +293,8 @@ def arguments(parser):
     parser.add_argument('--full-root-depth', type=int, choices=(0, 1), default=0)
     parser.add_argument('--natural-clock', type=int, choices=(0, 1), default=0)
     parser.add_argument('--tension', type=int, choices=(0, 1), default=0)
+    parser.add_argument('--root-recheck', type=int, choices=(0, 1), default=0,
+                        help='verify close reduced root fail-lows in the final fixed-depth iteration')
 
 
 if __name__ == '__main__':
@@ -305,6 +307,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative,
                        full_root_depth=args.full_root_depth, natural_clock=args.natural_clock,
-                       tension=args.tension)
+                       tension=args.tension, root_recheck=args.root_recheck)
                 for group in args.group]
     print(json.dumps(matches(build(), policies, args.model, args.replay, args.limit)))

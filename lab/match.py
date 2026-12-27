@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import math
 
 from .paths import DEFAULT_SEED
-from .uci import ICCS, check_natural_clock, check_root_depth, check_tension
+from .uci import ICCS, check_natural_clock, check_root_depth, check_root_recheck, check_tension
 
 DEPTH = 17
 
@@ -22,20 +22,22 @@ class Policy:
     full_root_depth: int = 0
     natural_clock: int = 0
     tension: int = 0
+    root_recheck: int = 0
 
     def __post_init__(self):
         if self.group not in ('A', 'B') or not (1 <= self.pressure <= 96 and 1 <= self.weight <= 400
                 and 0 <= self.seed <= 2147483647 and 0 <= self.gap <= 6 and 0 <= self.top <= 40
                 and 1 <= self.tau <= 64 and 0 <= self.initiative <= 2
                 and self.full_root_depth in (0, 1) and self.natural_clock in (0, 1)
-                and self.tension in (0, 1)):
+                and self.tension in (0, 1) and self.root_recheck in (0, 1)
+                and self.root_recheck <= self.full_root_depth):
             raise ValueError('Invalid experiment parameters')
 
     def options(self):
         return dict(LabPressure=self.pressure, LabSeed=self.seed, LabNearEqualCp=self.gap,
                     LabMaxTopCp=self.top, LabTau=self.tau, LabInitiative=self.initiative,
                     LabFullRootDepth=self.full_root_depth, LabNaturalClock=self.natural_clock,
-                    LabTension=self.tension,
+                    LabTension=self.tension, LabRootRecheck=self.root_recheck,
                     LabPolicyWeight=self.weight if self.group == 'B' else 0)
 
 
@@ -50,6 +52,7 @@ def check_line(line, depth, width):
 
 def trace_pick(line, policy):
     check_root_depth(line, policy.full_root_depth)
+    check_root_recheck(line, policy.root_recheck)
     check_tension(line, policy.tension)
     clock = check_natural_clock(line, policy.natural_clock)
     if clock['count'] >= 100 or clock['other'] > 100:

@@ -1,5 +1,6 @@
 import unittest
-from lab.uci import check_natural_clock, check_root_depth, check_root_lmr, check_tension, parse_search
+from lab.uci import (check_natural_clock, check_root_depth, check_root_lmr, check_root_recheck,
+                     check_tension, parse_search)
 
 
 class UciTests(unittest.TestCase):
@@ -58,6 +59,27 @@ class UciTests(unittest.TestCase):
                     [record.replace('maxcut=4', 'maxcut=0')], [record.replace('nodes=650', 'nodes=801')]]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'root LMR trace'):
                 check_root_lmr(parse_search([pv, *bad, best], 17, 1))
+
+    def test_root_recheck_trace(self):
+        pv = ['info depth 17 multipv 1 score cp 6 nodes 800 pv h0g2',
+              'info depth 17 multipv 2 score cp 4 nodes 800 pv b0c2']
+        lmr = 'info string lab-root-lmr reduced=10 low=7 near=4 maxcut=1 nodes=300'
+        best = 'bestmove h0g2'
+        record = 'info string lab-root-recheck enabled=1 first=2 second=2 raised=1 nodes=500'
+        line = parse_search([*pv, lmr, record, best], 17, 2)
+        self.assertEqual(check_root_recheck(line, 1), dict(enabled=1, first=2, second=2, raised=1, nodes=500))
+        with self.assertRaisesRegex(ValueError, 'root recheck trace'):
+            check_root_recheck(line, 0)
+        for bad_pv, bad_lmr, bad, enabled in [
+            (pv, lmr, [], 1), (pv, lmr, [record, record], 1),
+            (pv, lmr, [record.replace('first=2', 'first=3')], 1),
+            (pv, lmr.replace('near=4', 'near=3'), [record], 1),
+            (pv, lmr, [record.replace('raised=1', 'raised=5')], 1),
+            (pv, lmr, [record.replace('nodes=500', 'nodes=501')], 1),
+            (pv[:1], lmr, [record], 1), (pv, lmr, [record.replace('enabled=1', 'enabled=0')], 0),
+        ]:
+            with self.subTest(pv=bad_pv, lmr=bad_lmr, trace=bad), self.assertRaisesRegex(ValueError, 'root recheck trace'):
+                check_root_recheck(parse_search([*bad_pv, bad_lmr, *bad, best], 17, 2), enabled)
 
     def test_tension_trace(self):
         pv = 'info depth 17 multipv 1 score cp 0 pv h0g2'

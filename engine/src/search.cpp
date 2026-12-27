@@ -323,6 +323,8 @@ bool Search::Worker::iterative_deepening() {
     const bool fullRootDepth = int(options["LabFullRootDepth"]) != 0;
     labInitiative = Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
     labRootLmr = {};
+    labRootRecheck = {};
+    labRootRecheck.enabled = fullRootDepth && int(options["LabRootRecheck"]) != 0;
 
     multiPV = std::min(multiPV, rootMoves.size());
 
@@ -371,6 +373,8 @@ bool Search::Worker::iterative_deepening() {
         // MultiPV loop: we perform a full root search for each PV line
         for (pvIdx = 0; pvIdx < multiPV; ++pvIdx)
         {
+            if (keepRootDepth && labRootRecheck.enabled && pvIdx < labRootRecheck.counts.size())
+                labRootRecheck.tried = {};
             lastIterationIdxPV = rootMoves[pvIdx].previousPV;
 
             // Reset UCI info selDepth for each depth and each PV line
@@ -536,6 +540,11 @@ bool Search::Worker::iterative_deepening() {
             sync_cout << "info string lab-root-lmr reduced=" << labRootLmr.reduced
                       << " low=" << labRootLmr.low << " near=" << labRootLmr.near
                       << " maxcut=" << labRootLmr.maxReduction << " nodes=" << labRootLmr.nodes
+                      << sync_endl;
+            sync_cout << "info string lab-root-recheck enabled=" << int(labRootRecheck.enabled)
+                      << " first=" << labRootRecheck.counts[0]
+                      << " second=" << labRootRecheck.counts[1]
+                      << " raised=" << labRootRecheck.raised << " nodes=" << labRootRecheck.nodes
                       << sync_endl;
         }
 
@@ -1377,6 +1386,7 @@ moves_loop:  // When in check, search starts here
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
             ss->reduction = 0;
 
+            bool nearRootFailLow = false;
             if (finalRootCall && d < newDepth)
             {
                 ++labRootLmr.reduced;
@@ -1385,8 +1395,8 @@ moves_loop:  // When in check, search starts here
                 if (value <= alpha)
                 {
                     ++labRootLmr.low;
-                    if (!is_decisive(alpha) && alpha - value <= LAB_ROOT_LMR_MARGIN)
-                        ++labRootLmr.near;
+                    nearRootFailLow = !is_decisive(alpha) && alpha - value <= LAB_ROOT_LMR_MARGIN;
+                    labRootLmr.near += nearRootFailLow;
                 }
             }
 
@@ -1406,6 +1416,29 @@ moves_loop:  // When in check, search starts here
 
                 // Post LMR continuation history updates
                 update_continuation_histories(ss, movedPiece, move.to_sq(), 1525);
+            }
+            else if (nearRootFailLow && labRootRecheck.enabled && !is_decisive(value)
+                     && pvIdx < labRootRecheck.counts.size() && !threads.stop)
+            {
+                // A close fail-low is only a bound from a reduced search. Allow a small
+                // number of distinct candidates per PV across all aspiration retries.
+                // Keep the normal null window and do not extend beyond newDepth here.
+                auto& tried = labRootRecheck.tried;
+                if (tried.size() < LAB_ROOT_RECHECK_LIMIT
+                    && std::find(tried.begin(), tried.end(), move) == tried.end())
+                {
+                    tried.push_back(move);
+                    ++labRootRecheck.counts[pvIdx];
+                    const u64 before = nodes;
+                    value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, true);
+                    labRootRecheck.nodes += nodes - before;
+                    if (value > alpha && !threads.stop)
+                    {
+                        ++labRootRecheck.raised;
+                        update_continuation_histories(ss, movedPiece, move.to_sq(), 1525);
+                    }
+                    // Step 20 will search a full PV at newDepth only if this cleared alpha.
+                }
             }
         }
 

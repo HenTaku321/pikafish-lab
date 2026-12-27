@@ -7,6 +7,7 @@ import subprocess
 ICCS = re.compile('[a-i][0-9][a-i][0-9]')
 ROOT_DEPTH_FIELDS = {'target', 'min', 'lines', 'attempts', 'full'}
 ROOT_LMR_FIELDS = {'reduced', 'low', 'near', 'maxcut', 'nodes'}
+ROOT_RECHECK_FIELDS = {'enabled', 'first', 'second', 'raised', 'nodes'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
 
@@ -92,7 +93,7 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = root_lmr = natural_clock = tension = None
+    root_depth = root_lmr = root_recheck = natural_clock = tension = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
@@ -103,6 +104,9 @@ def parse_search(lines, depth, multi):
             continue
         if line.startswith('info string lab-root-lmr '):
             root_lmr = _integer_trace(line, root_lmr, ROOT_LMR_FIELDS, 'root LMR')
+            continue
+        if line.startswith('info string lab-root-recheck '):
+            root_recheck = _integer_trace(line, root_recheck, ROOT_RECHECK_FIELDS, 'root recheck')
             continue
         if line.startswith('info string lab-natural-clock '):
             natural_clock = _integer_trace(line, natural_clock, NATURAL_CLOCK_FIELDS, 'natural clock')
@@ -139,6 +143,8 @@ def parse_search(lines, depth, multi):
         result['root_depth'] = root_depth
     if root_lmr is not None:
         result['root_lmr'] = root_lmr
+    if root_recheck is not None:
+        result['root_recheck'] = root_recheck
     if natural_clock is not None:
         result['natural_clock'] = natural_clock
     if tension is not None:
@@ -176,6 +182,23 @@ def check_root_lmr(line):
             or bool(record['maxcut']) != bool(record['reduced'])
             or bool(record['nodes']) != bool(record['reduced'])):
         raise ValueError('Missing or inconsistent root LMR trace')
+    return record
+
+
+def check_root_recheck(line, enabled):
+    lmr = check_root_lmr(line)
+    record = line.get('root_recheck')
+    error = 'Missing or inconsistent root recheck trace'
+    if (not isinstance(record, dict) or record.keys() != ROOT_RECHECK_FIELDS
+            or any(type(v) is not int for v in record.values()) or record['enabled'] != enabled):
+        raise ValueError(error)
+    first, second = record['first'], record['second']
+    total = first + second
+    if (not 0 <= first <= 2 or not 0 <= second <= (2 if len(line['pv']) >= 2 else 0)
+            or total > lmr['near'] or not 0 <= record['raised'] <= total
+            or not 0 <= record['nodes'] <= max(v['n'] for v in line['pv']) - lmr['nodes']
+            or (not total and record['nodes']) or (not enabled and total)):
+        raise ValueError(error)
     return record
 
 
