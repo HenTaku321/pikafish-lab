@@ -161,6 +161,7 @@ class Position {
 
     // Accessing hash keys
     Key key() const;
+    Key search_key() const { return key() ^ labSearchSalt; }
     Key prefetch_key(Move m) const;
     Key pawn_key() const;
     Key minor_piece_key() const;
@@ -174,6 +175,12 @@ class Position {
     int   rule60_count() const;
     void  use_lab_natural_clock(bool on) { labNaturalClock = on; }
     bool  uses_lab_natural_clock() const { return labNaturalClock; }
+    void  use_lab_tension(bool on) {
+        labTensionSide = sideToMove;
+        labSearchSalt = on ? make_key(0x4C61625400000000ULL + u64(sideToMove)) : 0;
+    }
+    bool  uses_lab_tension() const { return labSearchSalt != 0; }
+    Color lab_tension_side() const { return labTensionSide; }
     int   lab_natural_count(Color turn) const { return st->labNatural[turn]; }
     int   draw_clock_headroom() const {
         return labNaturalClock && !st->labClockAfterNull
@@ -221,6 +228,9 @@ class Position {
     int        gamePly;
     Color      sideToMove;
     bool       labNaturalClock;
+    Color      labTensionSide;
+    // Only the search TT uses this key; repetition and policy seeding do not.
+    Key        labSearchSalt;
     static constexpr int LabNaturalLimit = 100;
 
     // Bloom filter for fast repetition filtering

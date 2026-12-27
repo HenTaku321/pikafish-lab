@@ -86,6 +86,20 @@ A 组仍有独立记录。
 
 复盘同一实验须加 `--natural-clock 1`；从第 1 局起使用独立结果和缓存。
 
+### 保留中局进攻子力对照
+
+`LabTension=1` 在原 NNUE 静态评分之后，对接近均势且双方仍有进攻子力的搜索局面给予根方有限偏好。
+偏好最多 96 个引擎内部评分单位，随分差增大或任一方车、马、炮总价值减少而淡出；
+分差达 240 个内部单位或任一方进攻子力价值不超过一辆车时为零。它不改变终局分值或真实裁定，
+不修改 NNUE 权重、深度或真人次选门槛，默认关闭。A/B 使用同一搜索设置，只有 B 启用策略模型。
+该开关使用独立的置换表键，不改变判重与抽样种子；赛场逐手校验 `lab-tension` 生效记录。
+
+~~~sh
+./run --background campaign --require-sample --pressures 48 --initiatives 2 --full-root-depth 1 --natural-clock 1 --tension 1 --expect-commit "$(git rev-parse HEAD)"
+~~~
+
+对照从第 1 局开始，复盘须使用相同参数；本开关不是棋力提升的保证。
+
 ### 单独运行各阶段
 
 ~~~sh

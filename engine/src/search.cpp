@@ -190,6 +190,7 @@ void Search::Worker::start_searching() {
 
     accumulatorStack.reset();
     rootPos.use_lab_natural_clock(int(options["LabNaturalClock"]) != 0);
+    rootPos.use_lab_tension(int(options["LabTension"]) != 0);
 
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
@@ -263,6 +264,7 @@ void Search::Worker::start_searching() {
     sync_cout << "info string lab-natural-clock enabled=" << int(rootPos.uses_lab_natural_clock())
               << " count=" << rootPos.lab_natural_count(rootPos.side_to_move())
               << " other=" << rootPos.lab_natural_count(~rootPos.side_to_move()) << sync_endl;
+    sync_cout << "info string lab-tension enabled=" << int(rootPos.uses_lab_tension()) << sync_endl;
     auto bestmove = UCIEngine::move(chosen[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
@@ -841,7 +843,7 @@ Value Search::Worker::search(
 
     // Step 4. Transposition table lookup
     excludedMove                   = ss->excludedMove;
-    posKey                         = pos.key();
+    posKey                         = pos.search_key();
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -926,7 +928,7 @@ Value Search::Worker::search(
                     && pos.legal(ttData.move) && !is_decisive(ttData.value))
                 {
                     pos.do_move(ttData.move, st);
-                    Key nextPosKey                             = pos.key();
+                    Key nextPosKey                             = pos.search_key();
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
                     pos.undo_move(ttData.move);
 
@@ -1705,7 +1707,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
 
     // Step 3. Transposition table lookup
-    posKey                         = pos.key();
+    posKey                         = pos.search_key();
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -1901,8 +1903,23 @@ TimePoint Search::Worker::elapsed() const {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
-    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable,
-                          optimism[pos.side_to_move()]);
+    const Value value = Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable,
+                                       optimism[pos.side_to_move()]);
+    if (!pos.uses_lab_tension())
+        return value;
+
+    // A small root-side preference for keeping attacking options on both sides.
+    // Fade out for clearly better/worse positions, or if either side has at most
+    // a rook's worth of attacking material. Terminal values never use this term.
+    constexpr Value Fade = 240, MaxBonus = 96, FullMaterial = 3 * KnightValue;
+    const Value balance = Fade - std::abs(value);
+    if (balance <= 0)
+        return value;
+
+    const Value material = std::clamp(std::min(pos.major_material(WHITE), pos.major_material(BLACK))
+                                       - RookValue, 0, FullMaterial);
+    const Value bonus = MaxBonus * material * balance / (FullMaterial * Fade);
+    return value + (pos.side_to_move() == pos.lab_tension_side() ? bonus : -bonus);
 }
 
 namespace {
@@ -2150,7 +2167,7 @@ bool RootMove::extract_ponder_from_tt(const TranspositionTable& tt, Position& po
     Value _;
     if (!pos.rule_judge(_, 1))
     {
-        auto [ttHit, ttData, ttWriter] = tt.probe(pos.key());
+        auto [ttHit, ttData, ttWriter] = tt.probe(pos.search_key());
         if (ttHit && MoveList<LEGAL>(pos).contains(ttData.move))
             pv.push_back(ttData.move);
     }

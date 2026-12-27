@@ -1,5 +1,5 @@
 import unittest
-from lab.uci import check_natural_clock, check_root_depth, parse_search
+from lab.uci import check_natural_clock, check_root_depth, check_tension, parse_search
 
 
 class UciTests(unittest.TestCase):
@@ -47,3 +47,16 @@ class UciTests(unittest.TestCase):
                     [record.replace('other=97', 'other=-1')], [record.replace('count=98', 'count=x')]]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'natural clock trace'):
                 check_natural_clock(parse_search([pv, *bad, best], 17, 1), 1)
+
+    def test_tension_trace(self):
+        pv = 'info depth 17 multipv 1 score cp 0 pv h0g2'
+        best = 'bestmove h0g2'
+        record = 'info string lab-tension enabled=1'
+        line = parse_search([pv, record, best], 17, 1)
+        check_tension(line, 1)
+        with self.assertRaisesRegex(ValueError, 'tension trace'):
+            check_tension(line, 0)
+        for bad in [[], [record, record], [record + ' enabled=0'],
+                    [record.replace('1', '2')], [record.replace('1', 'x')]]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'tension trace'):
+                check_tension(parse_search([pv, *bad, best], 17, 1), 1)

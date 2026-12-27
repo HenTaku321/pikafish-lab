@@ -642,7 +642,7 @@ void Position::do_move(Move                      m,
     // Update hash key
     k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
     if (tt)
-        prefetch(tt->first_entry(adjust_key60(k)));
+        prefetch(tt->first_entry(adjust_key60(k) ^ labSearchSalt));
     // Update the key with the final value
     st->key = k;
 
@@ -926,10 +926,7 @@ Key Position::prefetch_key(Move m) const {
 
     k ^= Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
 
-    if (captured)
-        return k;
-
-    return adjust_key60<true>(k);
+    return (captured ? k : adjust_key60<true>(k)) ^ labSearchSalt;
 }
 
 

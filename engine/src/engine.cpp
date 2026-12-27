@@ -115,6 +115,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabTension", Option(0, 0, 1, [this](const Option&) -> std::optional<std::string> {
+        search_clear();
+        return std::nullopt;
+    }));
     options.add("LabPolicyFile", Option("", [](const Option& o) -> std::optional<std::string> {
         const auto path = std::string(o);
         if (!Lab::load(path))

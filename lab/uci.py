@@ -7,6 +7,7 @@ import subprocess
 ICCS = re.compile('[a-i][0-9][a-i][0-9]')
 ROOT_DEPTH_FIELDS = {'target', 'min', 'lines', 'attempts', 'full'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
+TENSION_FIELDS = {'enabled'}
 
 
 class Engine:
@@ -90,7 +91,7 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = natural_clock = None
+    root_depth = natural_clock = tension = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
@@ -101,6 +102,9 @@ def parse_search(lines, depth, multi):
             continue
         if line.startswith('info string lab-natural-clock '):
             natural_clock = _integer_trace(line, natural_clock, NATURAL_CLOCK_FIELDS, 'natural clock')
+            continue
+        if line.startswith('info string lab-tension '):
+            tension = _integer_trace(line, tension, TENSION_FIELDS, 'tension')
             continue
         if line.startswith('bestmove '):
             best = line.split()[1]
@@ -131,6 +135,8 @@ def parse_search(lines, depth, multi):
         result['root_depth'] = root_depth
     if natural_clock is not None:
         result['natural_clock'] = natural_clock
+    if tension is not None:
+        result['tension'] = tension
     return result
 
 
@@ -152,6 +158,13 @@ def check_natural_clock(line, enabled):
             or min(record['count'], record['other']) < 0):
         raise ValueError('Missing or inconsistent natural clock trace')
     return record
+
+
+def check_tension(line, enabled):
+    record = line.get('tension')
+    if (not isinstance(record, dict) or record.keys() != TENSION_FIELDS
+            or type(record['enabled']) is not int or record['enabled'] != enabled):
+        raise ValueError('Missing or inconsistent tension trace')
 
 
 def search(engine, history, depth, multi=2):

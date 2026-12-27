@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import Engine, ICCS, check_natural_clock, check_root_depth, parse_search, search
+from .uci import Engine, ICCS, check_natural_clock, check_root_depth, check_tension, parse_search, search
 from . import model
 
 
@@ -56,6 +56,33 @@ def check_clock(engine):
     engine.configure(LabNaturalClock=0)
 
 
+def check_material_tension(engine):
+    rich = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR'
+    sparse = '3ak3r/4a4/9/9/9/9/9/9/4A4/R3KA3'
+    engine.configure(LabPressure=0, LabPolicyWeight=0, LabNaturalClock=1, MultiPV=1)
+
+    def score(board, side, move, tension, clock=0):
+        engine.configure(LabTension=tension)
+        engine.send('ucinewgame')
+        engine.send(f'position fen {board} {side} - - {clock} 55')
+        engine.send(f'go depth 1 searchmoves {move}')
+        out = parse_search(engine.until('bestmove'), 1, 1)
+        check_tension(out, tension)
+        assert out['best'] == move
+        return out['pv'][0]['cp']
+
+    for side, develop, rook in [('w', 'b0c2', 'a0a1'), ('b', 'b9c7', 'i9i8')]:
+        neutral = score(rich, side, develop, 0)
+        active = score(rich, side, develop, 1)
+        assert 0 < active - neutral <= 40, (side, neutral, active)
+        # Disabled again must reproduce the original score.
+        assert score(rich, side, develop, 0) == neutral
+        assert score(sparse, side, rook, 0) == score(sparse, side, rook, 1)
+        assert abs(score(rich, side, develop, 1, clock=99)) <= 1
+
+    engine.configure(LabTension=0, LabNaturalClock=0, LabPressure=24)
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -71,6 +98,7 @@ def check(binary, net):
         move = list(engine.until('bestmove'))[-1].split()[1]
         assert ICCS.fullmatch(move) and move in masks[0]
         check_clock(engine)
+        check_material_tension(engine)
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / 'synthetic.lab'
             weights = model.init(166)
@@ -131,7 +159,7 @@ def check(binary, net):
                 assert 'ERROR LabPolicyFile' in str(error)
             else:
                 raise AssertionError('Bad weights accepted')
-        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth and natural draw clock OK')
+        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock and tension OK')
 
 
 if __name__ == '__main__':
