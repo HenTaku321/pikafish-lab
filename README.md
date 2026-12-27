@@ -8,3 +8,88 @@ Modifications are in the Git history following the source import. Publish source
 Only GitHub Actions builds the engine. The matching NNUE is external; its checksum is pinned in the workflow.
 No game corpus, neural weights, accounts or local match records are distributed. Human game source:
 [Xiangqi.com Game Database](https://play.xiangqi.com/game-database), for authorized research use only.
+
+## 构建和运行
+
+这是独立的 UCI 引擎。模型只在合法的近等价候选之间抽样，不修改分数、不替代 NNUE。
+未加载策略文件的普通 UCI 进程不是 B 组交付版本。实验不连接在线对局，也不写入客户端。
+
+- 只用 GitHub Actions 的 Linux UCI 工作流编译引擎。提交并推送完整的 main 后运行
+  `gh workflow run linux.yml --ref main`，确认成功后执行 `./get-build RUN_ID`。
+  下载器检查远端和本地提交、工作流、产物及校验和。运行时还要有对应 NNUE（见 lab/paths.py）。
+- 运行环境：Linux x86-64 AVX2、systemd 用户会话、cgroup v2、Python 3.11+、NumPy、gh。
+  轻量测试：`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 nice -n 15 ionice -c 3 python3 -B -m unittest discover -s tests -v`。
+  公共 CI 只用合成样本和 UCI 冒烟测试。私有赛场依赖不随源码提供。
+- 工作目录为仓库根。每个阶段都通过 `./run` 启动，数据写到仓库外的 `../output/pikafish-lab/`。
+  单一服务共用 1 核 CPU 配额、1 GiB 内存软限、1.5 GiB 硬限、禁止交换，nice 15、空闲 I/O。
+  可用内存不足 2 GiB 时终止当前工作进程，回到 3 GiB 后从断点重启。磁盘剩余小于 30 GiB 时停止。
+
+~~~sh
+./run check
+./run --background campaign --expand
+./run status
+journalctl --user -u pikafish-lab.service --no-pager -n 10
+./run stop
+~~~
+
+停止后须先确认服务退出并手动移走状态目录里的 STOP 文件，再用同一命令恢复。不要并发启动。
+默认 campaign 采到首批 1000 局即停止采集，全量复验每手合法着法，分阶段训练并配对。
+如已有采集作业，等它退出后加 --require-sample 可禁止再次发起首批请求。
+开启 --expand 时，每完成一组主集序号的 A/B 配对，退出所有赛场进程后最多追加 10 次请求；
+试验结束后继续剩余全库导出。省略 --expand 则不追加。首轮模型始终只使用第一批棋谱，追加不影响它。
+收到 429 或 Retry-After 时保留检查点并退出，冷却期后手动恢复。无登录、无并发、请求起点至少相隔 3 秒。
+
+### 单独运行各阶段
+
+~~~sh
+./run --background collect --limit 1000
+./run --background train --size 1000
+./run --background arena --group B --limit 1
+./run arena --group B --replay
+~~~
+
+每条命令完成后再运行下一条。collect 的 --limit 指累计有效局数，0 表示完整导出。
+训练默认 5 轮，单线程 NumPy Adam，整局和镜像去重后按哈希整局分组，训练集做左右增强，
+黑方以己方视角翻转。14×90 输入经 64、32 两层隐藏层输出 2086 种着法；只对合法着法计算 softmax。
+按验证集 NLL 选检查点，冻结后报告测试集 Top1、Top3、NLL 和真人实际着法排名分布。
+排名分布是预测偏差，不代表棋力或真人着法的引擎分损失。模型没有按棋手等级或用时分档。
+模型目录为 models/<signature>/，内含 resume.npz、metrics.json 和 policy.lab。
+
+### 本地离线赛场
+
+只读使用相邻 mobile 仓库的固定百局、原版 engine.py、goal.py 和 Dart rules.dart；路径和指纹见
+lab/fixtures.py。比赛用棋谱和训练用大师谱相互独立。旧精准实战为深度 14 双线；原胜方只在历史
+完全一致时沿谱，否则用固定官方引擎深度 14 单线。原负方第 7 回合接手，双方逐手清表，单线程，Hash 16 MiB。
+A 组关闭模型，仅诊断；B 组强制策略加载成功和逐手推理记录。试验均为深度 17 双线。
+默认压力依次 24、48、12，每个配置独立从第 1 局开始。缓存按完整历史、引擎配置、深度及线数隔离。
+
+- 主集完整配对后试验方出现首负、未决或第 11 和立即停该组。含开局 272 半回合上限；
+  仅按原裁判和弱子例外判和。100 局至少 90 胜，至多 10 和，无负局、未决、违规负。
+  主动近等价次选至少占己方着数 2%，不含被迫、避重、警告和直接裁定和棋。耗时只报告。
+- 只有 B 组主集通过才打开另 16 局盲测。负局和未决不得增加，已裁定配对净改善非负，棋风和违规要求不变。
+  盲测结束后不再调参。仅两阶段通过且缓存复盘一致才写入 campaigns/<id>/qualified.json，不会自动发布。
+- 状态目录下的 audit.json、training.json、campaign.json、playing.json 和 arena/<组>/<版本>/status.json
+  区分样本、训练、对局与验收状态。每轮的 progress.txt 来自原计分器，逐手数据保存在 search.sqlite3。
+  policy 中 inferences 是有模型推理记录的己方回合，eligible 是引擎准许抽样的回合，picked 是引擎抽中第二着，
+  quiet_alt 才是规则过滤后计入验收的主动次选；gap_0 至 gap_6 为实际分差计数。不会把强制扩线重复计为多个回合。
+
+### UCI 示例（首轮 B 组）
+
+将路径替换为对应绝对路径；必须检查 LabPolicy ready 及每次搜索返回的 info string lab policy=1。
+默认种子 166，LabNearEqualCp=6、LabMaxTopCp=40、LabTau=8。切换为对照时设置 LabPolicyWeight=0。
+标准 UCI 不包含离线 Dart 裁判；复现验收请使用赛场而非以下单次搜索。
+
+~~~text
+uci
+setoption name Threads value 1
+setoption name Hash value 16
+setoption name EvalFile value /path/to/pikafish.nnue
+setoption name MultiPV value 2
+setoption name LabPressure value 24
+setoption name LabPolicyFile value /path/to/policy.lab
+setoption name LabPolicyWeight value 100
+ucinewgame
+isready
+position startpos
+go depth 17
+~~~
