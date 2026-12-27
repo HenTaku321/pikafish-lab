@@ -1,0 +1,147 @@
+from collections import Counter
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from lab import fixtures
+from lab.arena import Cache, Round, scheduled
+from lab.match import Policy, play, select, trace_pick, trial_move
+
+
+def line(pick=0, width=2, depth=17):
+    moves = ['b0c2', 'h0g2', 'b2e2', 'h2e2'][:width]
+    pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth) for i, m in enumerate(moves)]
+    trace = dict(policy='1', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
+    return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace)
+
+
+def ruling(**updates):
+    return dict(move='b0c2', tiers=[0, 0], forced=False, warned=False, legalCount=4,
+                forbidden=[], adjudicatedDraw=False, adjudicatedDrawMoves=[], forcePv1=False) | updates
+
+
+class Goal:
+    PLY_LIMIT = 16
+
+    @staticmethod
+    def validate(data, side, prefix):
+        assert data['hist'][:len(prefix)] == prefix
+
+    @staticmethod
+    def stop_reason(counts):
+        return 'stopped' if counts['L'] or counts['U'] or counts['D'] > 10 else None
+
+    @staticmethod
+    def report(root):
+        return False, False, 'test'
+
+    @staticmethod
+    def weak_material_kind(history, side):
+        return None
+
+
+class ArenaTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.model = self.root / 'test.lab'
+        self.model.write_bytes(b'fake')
+
+    def test_style_and_guards(self):
+        self.assertEqual(select(line(1), ruling(), True), ('h0g2', 'near_equal'))
+        for changes in [dict(warned=True), dict(forced=True), dict(forcePv1=True),
+                        dict(forbidden=['h0g2']), dict(adjudicatedDrawMoves=['h0g2']),
+                        dict(tiers=[0, 1]), dict(tiers=[2, 0])]:
+            self.assertEqual(select(line(1), ruling(**changes), True)[0], 'b0c2')
+        for changes in [dict(forbidden=['b0c2']), dict(move='h0g2', tiers=[2, 0])]:
+            self.assertEqual(select(line(1), ruling(**changes), True), ('h0g2', 'vary'))
+        self.assertEqual(select(line(1), ruling(adjudicatedDraw=True, move='h0g2'), True),
+                         ('h0g2', 'adjudicated_draw'))
+
+    def test_no_silent_fallback(self):
+        self.assertTrue(trace_pick(line(1), Policy('B')))
+        for value, policy in [(line(1), Policy('A')), (line() | {'trace': None}, Policy('B')),
+                              (line(1), Policy('B', gap=2)), (line(1), Policy('B', top=18)),
+                              (line(1) | {'best': 'b0c2'}, Policy('B'))]:
+            with self.assertRaises(ValueError):
+                trace_pick(value, policy)
+        self.assertFalse(trace_pick(line() | {'trace': None}, Policy('A')))
+        for args in [dict(weight=0), dict(pressure=97), dict(tau=0), dict(top=41), dict(gap=7)]:
+            with self.assertRaises(ValueError):
+                Policy('B', **args)
+
+    def test_widen_counts_time_not_style(self):
+        stats = Counter()
+        move, mode, _ = trial_move([], lambda h, w: line(1, w),
+                                   lambda **kw: ruling(forbidden=['b0c2', 'h0g2']), Policy('B'), stats)
+        self.assertEqual((move, mode), ('b2e2', 'vary'))
+        self.assertEqual((stats['ms'], stats['quiet_alt'], stats['inferences']), (26, 0, 1))
+
+    def test_opening_color_and_opponent_switch(self):
+        history = ['a0a1'] * 12 + ['b0c2', 'b9c7', 'b2e2', 'b7e7']
+        for winner, side, plies in [('red', 'black', 13), ('black', 'red', 12)]:
+            row = dict(winner_side=winner, uci_moves=[])
+            self.assertEqual(fixtures.opening(row, lambda **kw: {'history': history}),
+                             (side, history[:plies], history))
+        called = []
+
+        def fixed(h, w):
+            called.append((len(h), w))
+            return {'best': 'h9g7'}
+
+        def ask(**kw):
+            return ruling() if 'pv' in kw else {'terminal': False, 'winner': None}
+
+        result = play(history, history[:12], 'red', fixed, lambda h, w: line(), ask, Goal, Policy('B'))
+        self.assertEqual(result['hist'][12:], ['b0c2', 'b9c7', 'b0c2', 'h9g7'])
+        self.assertEqual(called, [(15, 1)])
+        self.assertEqual((result['result'], result['ms'], result['turns']), ('U', 24, 2))
+
+    def test_cache_replay_and_isolation(self):
+        path = self.root / 'test.sqlite3'
+        cache = Cache(path)
+        for ns, pick in [('reference', 0), ('model', 1)]:
+            self.assertEqual(cache.lookup(ns, [], 17, 2, lambda: line(pick)), line(pick))
+        cache.close()
+        cache = Cache(path, replay=True)
+        self.addCleanup(cache.close)
+        self.assertEqual(cache.lookup('reference', [], 17, 2, None), line(0))
+        for ns, hist, depth, width in [('new', [], 17, 2), ('model', [], 14, 2),
+                                       ('model', ['b2e2'], 17, 2), ('model', [], 17, 1)]:
+            with self.assertRaisesRegex(ValueError, 'Missing cached'):
+                cache.lookup(ns, hist, depth, width, None)
+
+    def test_sequential_stops_replay_and_resume(self):
+        rows = [{'id': str(i)} for i in range(1, 14)]
+        calls = []
+
+        def arms(replay=False):
+            return [Round(Policy(g), {}, self.model, replay, self.root) for g in 'AB']
+
+        def pair(arm, split, i, row):
+            g = arm.policy.group
+            calls.append((g, i))
+            t = dict(result='U' if g == 'A' else 'D', policy={'inferences': int(g == 'B')},
+                     quiet_alt=0, turns=1, ms=11)
+            return dict(trial=t, old=t, version=arm.version, index=i, split=split, id=row['id'])
+
+        scheduled(arms(), Goal, 'main', rows, pair, 2)
+        scheduled(arms(), Goal, 'main', rows, pair)
+        expected = [('A', 1)] + [('B', j) for j in range(1, 12)]
+        self.assertEqual(calls, expected)
+        calls.clear()
+        scheduled(arms(), Goal, 'main', rows, pair)
+        self.assertFalse(calls)
+        scheduled(arms(True), Goal, 'main', rows, pair)
+        self.assertEqual(calls, expected)
+        with self.assertRaisesRegex(ValueError, 'Holdout locked'):
+            scheduled(arms()[1:], Goal, 'holdout', rows, pair)
+        root = arms()[1].root
+        self.assertNotEqual(root, Round(Policy('B', tau=3), {}, self.model, base=self.root).root)
+        self.model.write_bytes(b'new')
+        self.assertNotEqual(root, arms()[1].root)
+        (arms()[0].root / 'main/003.json').write_text(json.dumps({}))
+        with self.assertRaisesRegex(ValueError, 'Non-contiguous'):
+            scheduled(arms(), Goal, 'main', rows, pair)
