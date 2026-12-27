@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -47,4 +48,14 @@ class TrainingTests(unittest.TestCase):
             info = json.loads((folder / 'training.json').read_text())
             self.assertEqual(info['history'][0]['train']['positions'], 4)
             self.assertEqual(info['test']['positions'], 2)
+            self.assertEqual(sum(info['test']['human_move_rank'].values()), 2)
+            signature = train.identify(db, 166, 2)
+            db.execute("INSERT INTO games SELECT 'extra','extra',part,result,moves,masks,source,stamp FROM games WHERE rowid=1")
+            db.commit()
             db.close()
+            ro = sqlite3.connect((folder / 'test.db').as_uri() + '?mode=ro', uri=True)
+            self.addCleanup(ro.close)
+            ro.execute('BEGIN')
+            train.limit_snapshot(ro, 3)
+            self.assertEqual(train.identify(ro, 166, 2), signature)
+            self.assertEqual(ro.execute('SELECT count(*) FROM main.games').fetchone()[0], 4)

@@ -103,7 +103,7 @@ def forward(params, x):
     return a, h, h @ u + d
 
 
-def batch(params, rows, update=None):
+def batch(params, rows, update=None, ranks=None):
     n = len(rows)
     x = np.zeros((n, 1260), 'f')
     mask = np.zeros((n, 2086), bool)
@@ -117,6 +117,8 @@ def batch(params, rows, update=None):
     scores[~mask] = -np.inf
     scores -= scores.max(axis=1, keepdims=True)
     rank = 1 + np.sum(scores > scores[idx, y, None], axis=1)
+    if ranks is not None:
+        ranks += np.bincount(np.searchsorted([1, 3, 10], rank), minlength=4)
     p = np.exp(scores)
     norm = p.sum(axis=1, keepdims=True)
     loss = np.log(norm[:, 0]) - scores[idx, y]

@@ -11,12 +11,7 @@ import numpy as np
 
 from . import model
 from .paths import STATE, DEFAULT_SEED, digest
-
-
-def atomic_json(path, data):
-    tmp = path.with_name(path.name + '.part')
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + '\n')
-    tmp.replace(path)
+from .state import atomic_json
 
 
 class Adam:
@@ -56,7 +51,7 @@ def metrics(sums):
     return {'positions': int(n), 'nll': loss/n, 'top1': one/n, 'top3': three/n}
 
 
-def run_batches(weights, games, update=None, rng=None):
+def run_batches(weights, games, update=None, rng=None, ranks=None):
     sums = np.zeros(4)
     buf = []
 
@@ -64,7 +59,7 @@ def run_batches(weights, games, update=None, rng=None):
         if rng is not None:
             rng.shuffle(buf)
         for i in range(0, len(buf), 128):
-            sums[:] += model.batch(weights, buf[i:i+128], update)
+            sums[:] += model.batch(weights, buf[i:i+128], update, ranks)
         buf.clear()
 
     for moves, masks in games:
@@ -138,7 +133,10 @@ def train(db, root, epochs=5, seed=DEFAULT_SEED):
         adam.save(checkpoint, progress, best)
         atomic_json(root / 'training.json', progress)
         print(json.dumps(report))
-    progress['test'] = metrics(run_batches(best, split('test')))
+    ranks = np.zeros(4, dtype=np.int64)
+    test = metrics(run_batches(best, split('test'), ranks=ranks))
+    test['human_move_rank'] = dict(zip(('1', '2-3', '4-10', '>10'), ranks.tolist(), strict=True))
+    progress['test'] = test
     model.export(exported, best)
     progress.update(weights_sha256=digest(exported), source='Xiangqi.com Game Database')
     atomic_json(summary, progress)
@@ -147,9 +145,19 @@ def train(db, root, epochs=5, seed=DEFAULT_SEED):
     return exported
 
 
-def from_corpus(epochs=5, seed=DEFAULT_SEED, minimum=1000):
+def limit_snapshot(db, size):
+    # Keep the original rowids and batch order even after more games have been appended.
+    last = db.execute('SELECT rowid FROM main.games ORDER BY rowid LIMIT 1 OFFSET ?', (size-1,)).fetchone()
+    if size < 1 or not last:
+        raise ValueError('Snapshot unavailable')
+    db.execute(f'CREATE TEMP VIEW games AS SELECT rowid AS rowid,* FROM main.games WHERE rowid <= {int(last[0])}')
+
+
+def from_corpus(epochs=5, seed=DEFAULT_SEED, minimum=1000, size=None):
     with closing(sqlite3.connect((STATE / 'corpus.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('BEGIN')
+        if size is not None:
+            limit_snapshot(db, size)
         if db.execute('SELECT count(*) FROM games').fetchone()[0] < minimum:
             raise SystemExit(f'Need {minimum} validated games; resume collection')
         return train(db, STATE, epochs, seed)
@@ -159,7 +167,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--epochs', type=int, default=5)
     parser.add_argument('--seed', type=int, default=DEFAULT_SEED)
+    parser.add_argument('--size', type=int, help='train on the first N validated games')
     args = parser.parse_args()
     if args.epochs < 1 or args.seed < 0:
         parser.error('Invalid training configuration')
-    print(from_corpus(args.epochs, args.seed))
+    print(from_corpus(args.epochs, args.seed, size=args.size))
