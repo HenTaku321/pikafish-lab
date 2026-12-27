@@ -77,6 +77,15 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual((stats['inferences'], stats['sparse_turns'], stats['eligible'], stats['quiet_alt']),
                          (1, 1, 0, 0))
 
+    def test_control_does_not_replace_the_candidate_scoreboard(self):
+        b = Round(Policy('B'), {}, self.model, base=self.root)
+        a = Round(Policy('A'), {}, self.model, base=self.root)
+        a.publish_progress = False
+        b.update(Goal)
+        a.update(Goal)
+        self.assertTrue((self.root / 'progress.txt').read_text().startswith('B '))
+        self.assertTrue((a.root / 'status.json').is_file())
+
     def test_no_silent_fallback(self):
         self.assertTrue(trace_pick(line(1), Policy('B')))
         for value, policy in [(line(1), Policy('A')), (line() | {'trace': None}, Policy('B')),
@@ -157,6 +166,7 @@ class ArenaTests(unittest.TestCase):
             scheduled(arms()[1:], Goal, 'holdout', rows, pair)
         root = arms()[1].root
         self.assertNotEqual(root, Round(Policy('B', tau=3), {}, self.model, base=self.root).root)
+        self.assertNotEqual(root, Round(Policy('B', initiative=1), {}, self.model, base=self.root).root)
         self.model.write_bytes(b'new')
         self.assertNotEqual(root, arms()[1].root)
         (arms()[0].root / 'main/003.json').write_text(json.dumps({}))

@@ -42,6 +42,33 @@ class CampaignTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 1)
                 self.assertFalse(list(root.glob('campaigns/*/qualified.json')))
 
+    def test_predeclared_single_axis_scan_and_resume(self):
+        for pressures, initiatives in [([], [0]), ([48], []), ([24, 48], [0, 1]),
+                                        ([48], [0, 0]), ([48], [3])]:
+            with self.assertRaises(ValueError):
+                mod.scan(pressures, initiatives, 100, 8)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / 'weights'
+            model.write_bytes(b'test')
+            calls = []
+
+            def run(binary, weights, policies, expand, progress):
+                b, a = policies
+                self.assertEqual((b.group, a.group), ('B', 'A'))
+                self.assertEqual(b.options()['LabInitiative'], a.options()['LabInitiative'])
+                calls.append((b.pressure, b.initiative))
+                return outcome('B', 2, stop='U') if b.initiative == 0 else outcome('B', 100, ok=True)
+
+            with (patch.object(mod, 'STATE', root), patch.object(mod, 'corpus', return_value=(1000, False)),
+                  patch.object(mod.audit, 'snapshot', return_value={}), patch.object(mod, 'train', return_value=model),
+                  patch.object(mod.arena, 'checked_model', return_value=model), patch.object(mod, 'experiment', run)):
+                for _ in range(2):
+                    self.assertFalse(mod.campaign(model, [48], 100, 8, 1000, False, True, [0, 1, 2]))
+            self.assertEqual(calls, [(48, 0), (48, 1)])
+            self.assertFalse(list(root.glob('campaigns/*/qualified.json')))
+
     def test_incomplete_handoff_does_not_collect(self):
         with TemporaryDirectory() as tmp, patch.object(mod, 'STATE', Path(tmp)), \
                 patch.object(mod, 'corpus', return_value=(999, True)), patch.object(mod.collect, 'collect') as job:

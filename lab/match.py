@@ -18,16 +18,17 @@ class Policy:
     gap: int = 6
     top: int = 40
     tau: int = 8
+    initiative: int = 0
 
     def __post_init__(self):
         if self.group not in ('A', 'B') or not (1 <= self.pressure <= 96 and 1 <= self.weight <= 400
                 and 0 <= self.seed <= 2147483647 and 0 <= self.gap <= 6 and 0 <= self.top <= 40
-                and 1 <= self.tau <= 64):
+                and 1 <= self.tau <= 64 and 0 <= self.initiative <= 2):
             raise ValueError('Invalid experiment parameters')
 
     def options(self):
         return dict(LabPressure=self.pressure, LabSeed=self.seed, LabNearEqualCp=self.gap,
-                    LabMaxTopCp=self.top, LabTau=self.tau,
+                    LabMaxTopCp=self.top, LabTau=self.tau, LabInitiative=self.initiative,
                     LabPolicyWeight=self.weight if self.group == 'B' else 0)
 
 

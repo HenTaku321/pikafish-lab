@@ -69,6 +69,7 @@ def provenance(binary, fixtures):
 class Round:
     def __init__(self, policy, inputs, model, replay=False, base=STATE):
         self.policy = policy
+        self.publish_progress = True
         self.base = base
         self.replay = replay
         config = dict(inputs, group=policy.group, options=policy.options(),
@@ -94,6 +95,7 @@ class Round:
         if (info.get('inferences', 0) != (data['turns'] if active else 0)
                 or not data['quiet_alt'] <= info.get('picked', 0) <= info.get('eligible', 0)
                 <= info.get('inferences', 0)
+                or not 0 <= info.get('sparse_turns', 0) <= info.get('inferences', 0) - info.get('eligible', 0)
                 or sum(v for k, v in info.items() if k.startswith('gap_')) != data['quiet_alt']):
             raise ValueError('Invalid policy accounting')
         split = pair['split']
@@ -111,7 +113,8 @@ class Round:
         if not self.replay:
             detail = report + 'policy: ' + json.dumps(self.stats, sort_keys=True) + '\n'
             atomic_text(self.root / 'progress.txt', detail)
-            atomic_text(self.base / 'progress.txt', self.policy.group + ' ' + self.version + '\n' + detail)
+            if self.publish_progress:
+                atomic_text(self.base / 'progress.txt', self.policy.group + ' ' + self.version + '\n' + detail)
             atomic_json(self.root / 'status.json', status)
         return status
 
@@ -140,7 +143,7 @@ def scheduled(rounds, goal, split, rows, run_pair, limit=None, on_pair=None):
             counts[pair['trial']['result']] += 1
             if not arm.replay:
                 arm.account(pair)
-        goal.report(arm.root)
+        arm.update(goal)
     for i, row in enumerate(rows, 1):
         if limit and i > limit:
             break
@@ -180,6 +183,8 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
     arms = [Round(p, inputs, model, replay) for p in policies]
     if not arms or len({a.policy.group for a in arms}) != len(arms):
         raise ValueError('Require distinct arms')
+    for arm in arms:
+        arm.publish_progress = len(arms) == 1 or arm.policy.group == 'B'
     ref_key = fingerprint([fixtures, NET_SHA, inputs['adapter']['legacy']])
     main = kit.records((kit.MAIN / 'manifest.json').read_bytes(), goal.SIZES['main'])
     expected = [s.split() for s in (kit.MAIN / 'games.rank0.iccs').read_text().splitlines()]
@@ -284,6 +289,7 @@ def arguments(parser):
     parser.add_argument('--pressure', type=int, default=24)
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
+    parser.add_argument('--initiative', type=int, choices=(0, 1, 2), default=0)
 
 
 if __name__ == '__main__':
@@ -294,5 +300,6 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=Path)
     arguments(parser)
     args = parser.parse_args()
-    policies = [Policy(group, args.pressure, args.weight, tau=args.tau) for group in args.group]
+    policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative)
+                for group in args.group]
     print(json.dumps(matches(build(), policies, args.model, args.replay, args.limit)))

@@ -1,6 +1,7 @@
 """Bounded serial campaign: verify -> train -> paired play, with optional export slices."""
 import argparse
 from contextlib import closing
+from itertools import product
 import json
 import sqlite3
 import subprocess
@@ -38,7 +39,7 @@ def experiment(binary, model, policies, expand, progress):
     # Give the main set priority. Do not open the blind set during a partial run.
     target = 1 if expand else None
     while True:
-        progress('matches', target=target, pressure=policies[0].pressure)
+        progress('matches', target=target, pressure=policies[0].pressure, initiative=policies[0].initiative)
         reports = arena.matches(binary, policies, model, limit=target)
         b = next(r for r in reports if r['group'] == 'B')
         progress('results', reports=reports)
@@ -59,8 +60,18 @@ def experiment(binary, model, policies, expand, progress):
             target = None
 
 
-def campaign(binary, pressures, weight, tau, size, expand, require_sample):
-    plan = dict(commit=binary.parent.name, binary=digest(binary), pressures=pressures,
+def scan(pressures, initiatives, weight, tau):
+    if (not initiatives or not pressures or len(set(initiatives)) != len(initiatives)
+            or len(set(pressures)) != len(pressures) or min(len(pressures), len(initiatives)) != 1):
+        raise ValueError('Require unique levels and vary only one of --pressures or --initiatives')
+    return [[Policy(g, p, weight, tau=tau, initiative=i) for g in 'BA']
+            for p, i in product(pressures, initiatives)]
+
+
+def campaign(binary, pressures, weight, tau, size, expand, require_sample, initiatives=(0,)):
+    rounds = scan(pressures, initiatives, weight, tau)
+    plan = dict(commit=binary.parent.name, binary=digest(binary), pressures=list(pressures),
+                initiatives=list(initiatives),
                 weight=weight, tau=tau, size=size, expand=expand)
     folder = STATE / 'campaigns' / fingerprint(plan)
     folder.mkdir(parents=True, exist_ok=True)
@@ -92,16 +103,16 @@ def campaign(binary, pressures, weight, tau, size, expand, require_sample):
         record = dict(signature=model.parent.name, weights=digest(model), audit=data)
         freeze(ready, record)
     state['sample'] = record
-    for pressure in pressures:
+    for policies in rounds:
         # All settings are declared in advance; never use blind results to choose another one.
-        policies = [Policy(g, pressure, weight, tau=tau) for g in 'BA']
-        marker = folder / f'pressure-{pressure}.json'
+        b = policies[0]
+        marker = folder / f'pressure-{b.pressure}-initiative-{b.initiative}.json'
         if marker.is_file():
             report = json.loads(marker.read_text())
         else:
             report = experiment(binary, model, policies, expand, progress)
             freeze(marker, report)
-        state['history'].append(report)
+        state['history'].append(dict(report, pressure=b.pressure, initiative=b.initiative))
         if report['main_ok']:
             if report['passed']:
                 progress('replay')
@@ -122,6 +133,8 @@ def campaign(binary, pressures, weight, tau, size, expand, require_sample):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pressures', type=int, nargs='+', default=[24, 48, 12])
+    parser.add_argument('--initiatives', type=int, nargs='+', choices=(0, 1, 2), default=[0],
+                        help='one level, or a predeclared scan with one fixed pressure')
     parser.add_argument('--weight', type=int, default=100)
     parser.add_argument('--tau', type=int, default=8)
     parser.add_argument('--size', type=int, default=1000)
@@ -129,12 +142,15 @@ if __name__ == '__main__':
     parser.add_argument('--require-sample', action='store_true', help='do not start a new sample collection')
     parser.add_argument('--expect-commit')
     args = parser.parse_args()
-    if args.size < 1000 or len(set(args.pressures)) != len(args.pressures):
-        parser.error('Need >= 1000 games and unique pressures')
-    for p in args.pressures:
-        Policy('B', p, args.weight, tau=args.tau)
+    if args.size < 1000:
+        parser.error('Need >= 1000 games')
+    try:
+        scan(args.pressures, args.initiatives, args.weight, args.tau)
+    except ValueError as error:
+        parser.error(str(error))
     binary = build()
     if args.expect_commit and args.expect_commit != binary.parent.name:
         parser.error('Checkout changed after scheduling')
-    if not campaign(binary, args.pressures, args.weight, args.tau, args.size, args.expand, args.require_sample):
+    if not campaign(binary, args.pressures, args.weight, args.tau, args.size, args.expand,
+                    args.require_sample, args.initiatives):
         raise SystemExit(1)
