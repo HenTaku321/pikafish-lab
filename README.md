@@ -71,6 +71,21 @@ A 组仍有独立记录。
 开启后如最小根深度不等于请求值，则停止并报错。该记录不是 `seldepth`，也不承诺每个分支都搜索到同一深度。
 复盘时沿用同一 `--full-root-depth` 参数。新版本独立从第 1 局开始，不能与旧纪录合并计分。
 
+### 自然和棋时钟对照
+
+可选 `LabNaturalClock=1` 让试验引擎在搜索中预判固定裁判的自然和棋时钟：吃子清零，
+按当前行棋方扣除己方第 10 次之后的将军，满 100 个有效半回合时仍先检查将死或困毙。
+裁判、对手、272 半回合上限、终局计分、NNUE 和模型都不变；该开关不替代裁判的长将长捉规则。
+默认值保持 0。完整走子历史用于精确计数；只有 FEN 时无法恢复之前的将军次数。
+接近自然和棋时约束空步剪枝和置换表复用，两组用同一开关值。
+赛场记录 `info string lab-natural-clock`，校验生效值和双方时钟的合法范围。
+
+~~~sh
+./run --background campaign --require-sample --pressures 48 --initiatives 2 --full-root-depth 1 --natural-clock 1 --expect-commit "$(git rev-parse HEAD)"
+~~~
+
+复盘同一实验须加 `--natural-clock 1`；从第 1 局起使用独立结果和缓存。
+
 ### 单独运行各阶段
 
 ~~~sh

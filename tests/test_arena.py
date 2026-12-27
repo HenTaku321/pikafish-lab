@@ -14,7 +14,8 @@ def line(pick=0, width=2, depth=17):
     pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth) for i, m in enumerate(moves)]
     trace = dict(policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
     return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace,
-                root_depth=dict(target=depth, min=depth, lines=len(pv), attempts=len(pv), full=0))
+                root_depth=dict(target=depth, min=depth, lines=len(pv), attempts=len(pv), full=0),
+                natural_clock=dict(enabled=0, count=0, other=0))
 
 
 def ruling(**updates):
@@ -97,6 +98,17 @@ class ArenaTests(unittest.TestCase):
                 trace_pick(candidate, Policy(group, full_root_depth=1))
             candidate['root_depth']['full'] = 1
             self.assertFalse(trace_pick(candidate, Policy(group, full_root_depth=1)))
+        for group in ('A', 'B'):
+            candidate = line()
+            if group == 'A':
+                candidate['trace'] = None
+            with self.assertRaisesRegex(ValueError, 'natural clock trace'):
+                trace_pick(candidate, Policy(group, natural_clock=1))
+            candidate['natural_clock'].update(enabled=1, count=99, other=100)
+            self.assertFalse(trace_pick(candidate, Policy(group, natural_clock=1)))
+            candidate['natural_clock']['count'] = 100
+            with self.assertRaisesRegex(ValueError, 'live referee position'):
+                trace_pick(candidate, Policy(group, natural_clock=1))
         for value, policy in [(line(1), Policy('A')), (line() | {'trace': None}, Policy('B')),
                               (line(1), Policy('B', gap=2)), (line(1), Policy('B', top=18)),
                               (line(1) | {'best': 'b0c2'}, Policy('B'))]:
@@ -104,7 +116,7 @@ class ArenaTests(unittest.TestCase):
                 trace_pick(value, policy)
         self.assertFalse(trace_pick(line() | {'trace': None}, Policy('A')))
         for args in [dict(weight=0), dict(pressure=97), dict(tau=0), dict(top=41), dict(gap=7),
-                     dict(full_root_depth=2)]:
+                     dict(full_root_depth=2), dict(natural_clock=2)]:
             with self.assertRaises(ValueError):
                 Policy('B', **args)
 

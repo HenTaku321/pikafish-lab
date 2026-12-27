@@ -47,8 +47,9 @@ class CampaignTests(unittest.TestCase):
                                         ([48], [0, 0]), ([48], [3])]:
             with self.assertRaises(ValueError):
                 mod.scan(pressures, initiatives, 100, 8)
-        pair, = mod.scan([48], [2], 100, 8, full_root_depth=1)
+        pair, = mod.scan([48], [2], 100, 8, full_root_depth=1, natural_clock=1)
         self.assertEqual([p.options()['LabFullRootDepth'] for p in pair], [1, 1])
+        self.assertEqual([p.options()['LabNaturalClock'] for p in pair], [1, 1])
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

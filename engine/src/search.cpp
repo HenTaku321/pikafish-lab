@@ -131,7 +131,7 @@ void update_correction_history(const Position& pos,
 // Add a small random component to draw evaluations to avoid 3-fold blindness
 Value value_draw(usize nodes) { return VALUE_DRAW - 1 + Value(nodes & 0x2); }
 Value value_to_tt(Value v, int ply);
-Value value_from_tt(Value v, int ply, int r60c);
+Value value_from_tt(Value v, int ply, int drawHeadroom);
 void  update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus);
 void  update_quiet_histories(
   const Position& pos, Stack* ss, Search::Worker& workerThread, Move move, int bonus);
@@ -189,6 +189,7 @@ void Search::Worker::ensure_network_replicated() {
 void Search::Worker::start_searching() {
 
     accumulatorStack.reset();
+    rootPos.use_lab_natural_clock(int(options["LabNaturalClock"]) != 0);
 
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
@@ -259,6 +260,9 @@ void Search::Worker::start_searching() {
     if (chosen.size() > 1)
         ponder = UCIEngine::move(chosen[1]);
 
+    sync_cout << "info string lab-natural-clock enabled=" << int(rootPos.uses_lab_natural_clock())
+              << " count=" << rootPos.lab_natural_count(rootPos.side_to_move())
+              << " other=" << rootPos.lab_natural_count(~rootPos.side_to_move()) << sync_endl;
     auto bestmove = UCIEngine::move(chosen[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
@@ -842,7 +846,7 @@ Value Search::Worker::search(
 
     ss->ttHit    = ttHit;
     ttData.move  = rootNode ? rootMoves[pvIdx].pv[0] : ttHit ? ttData.move : Move::none();
-    ttData.value = ttHit ? value_from_tt(ttData.value, ss->ply, pos.rule60_count()) : VALUE_NONE;
+    ttData.value = ttHit ? value_from_tt(ttData.value, ss->ply, pos.draw_clock_headroom()) : VALUE_NONE;
     ss->ttPv     = excludedMove ? ss->ttPv : PvNode || (ttHit && ttData.is_pv);
     ttCapture    = ttData.move && pos.capture(ttData.move);
 
@@ -915,8 +919,8 @@ Value Search::Worker::search(
             }
 
             // Partial workaround for the graph history interaction problem.
-            // For high rule60 counts don't produce transposition table cutoffs.
-            if (pos.rule60_count() < 116)
+            // Near the draw limit don't produce transposition table cutoffs.
+            if (pos.draw_clock_headroom() > 4)
             {
                 if (depth >= 7 && ttData.move && pos.pseudo_legal(ttData.move)
                     && pos.legal(ttData.move) && !is_decisive(ttData.value))
@@ -983,7 +987,8 @@ Value Search::Worker::search(
     // Step 10. Null move search with verification search
     if (cutNode
         && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 8 * depth - 51 * improving + 188
-        && !excludedMove && pos.major_material(us) && ss->ply >= nmpMinPly && beta >= -2000)
+        && !excludedMove && pos.major_material(us) && ss->ply >= nmpMinPly && beta >= -2000
+        && (!pos.uses_lab_natural_clock() || pos.draw_clock_headroom() > depth))
     {
         assert((ss - 1)->currentMove != Move::null());
 
@@ -1705,7 +1710,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
     ss->ttHit    = ttHit;
     ttData.move  = ttHit ? ttData.move : Move::none();
-    ttData.value = ttHit ? value_from_tt(ttData.value, ss->ply, pos.rule60_count()) : VALUE_NONE;
+    ttData.value = ttHit ? value_from_tt(ttData.value, ss->ply, pos.draw_clock_headroom()) : VALUE_NONE;
     pvHit        = ttHit && ttData.is_pv;
 
     // At non-PV nodes we check for an early TT cutoff
@@ -1913,7 +1918,7 @@ Value value_to_tt(Value v, int ply) { return is_win(v) ? v + ply : is_loss(v) ? 
 // "plies to mate/be mated from the root". However, to avoid potentially false
 // mate scores related to the 60 moves rule and the graph history interaction,
 // we return the highest non-mate score instead.
-Value value_from_tt(Value v, int ply, int r60c) {
+Value value_from_tt(Value v, int ply, int drawHeadroom) {
 
     if (!is_valid(v))
         return VALUE_NONE;
@@ -1921,12 +1926,12 @@ Value value_from_tt(Value v, int ply, int r60c) {
     // Handle win
     if (is_win(v))
         // Downgrade a potentially false mate score
-        return VALUE_MATE - v > 120 - r60c ? VALUE_MATE_IN_MAX_PLY - 1 : v - ply;
+        return VALUE_MATE - v > drawHeadroom ? VALUE_MATE_IN_MAX_PLY - 1 : v - ply;
 
     // Handle loss
     if (is_loss(v))
         // Downgrade a potentially false mate score
-        return VALUE_MATE + v > 120 - r60c ? VALUE_MATED_IN_MAX_PLY + 1 : v + ply;
+        return VALUE_MATE + v > drawHeadroom ? VALUE_MATED_IN_MAX_PLY + 1 : v + ply;
 
     return v;
 }

@@ -291,6 +291,7 @@ def arguments(parser):
     parser.add_argument('--tau', type=int, default=8)
     parser.add_argument('--initiative', type=int, choices=(0, 1, 2), default=0)
     parser.add_argument('--full-root-depth', type=int, choices=(0, 1), default=0)
+    parser.add_argument('--natural-clock', type=int, choices=(0, 1), default=0)
 
 
 if __name__ == '__main__':
@@ -302,6 +303,6 @@ if __name__ == '__main__':
     arguments(parser)
     args = parser.parse_args()
     policies = [Policy(group, args.pressure, args.weight, tau=args.tau, initiative=args.initiative,
-                       full_root_depth=args.full_root_depth)
+                       full_root_depth=args.full_root_depth, natural_clock=args.natural_clock)
                 for group in args.group]
     print(json.dumps(matches(build(), policies, args.model, args.replay, args.limit)))

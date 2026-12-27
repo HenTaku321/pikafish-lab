@@ -1,5 +1,5 @@
 import unittest
-from lab.uci import check_root_depth, parse_search
+from lab.uci import check_natural_clock, check_root_depth, parse_search
 
 
 class UciTests(unittest.TestCase):
@@ -34,3 +34,16 @@ class UciTests(unittest.TestCase):
                 check_root_depth(parse_search([*pv, *bad, *end], 17, 2), 1)
         reduced = record.replace('min=17', 'min=15').replace('full=1', 'full=0')
         check_root_depth(parse_search([*pv, reduced, *end], 17, 2), 0)
+
+    def test_natural_clock_trace(self):
+        pv = 'info depth 17 multipv 1 score cp 0 pv h0g2'
+        best = 'bestmove h0g2'
+        record = 'info string lab-natural-clock enabled=1 count=98 other=97'
+        line = parse_search([pv, record, best], 17, 1)
+        self.assertEqual(check_natural_clock(line, 1), dict(enabled=1, count=98, other=97))
+        with self.assertRaisesRegex(ValueError, 'natural clock trace'):
+            check_natural_clock(line, 0)
+        for bad in [[], [record, record], [record + ' count=0'],
+                    [record.replace('other=97', 'other=-1')], [record.replace('count=98', 'count=x')]]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'natural clock trace'):
+                check_natural_clock(parse_search([pv, *bad, best], 17, 1), 1)

@@ -19,6 +19,7 @@
 #ifndef POSITION_H_INCLUDED
 #define POSITION_H_INCLUDED
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstring>
@@ -56,6 +57,9 @@ struct StateInfo {
     i16   check10[COLOR_NB];
     int   rule60;
     int   pliesFromNull;
+    // Effective no-capture plies for either side to move, independent of rule60.
+    int   labNatural[COLOR_NB];
+    bool  labClockAfterNull;
 
     // Not copied when making a move (will be recomputed anyhow)
     Key        key;
@@ -168,6 +172,14 @@ class Position {
     int   game_ply() const;
     bool  rule_judge(Value& result, int ply = 0);
     int   rule60_count() const;
+    void  use_lab_natural_clock(bool on) { labNaturalClock = on; }
+    bool  uses_lab_natural_clock() const { return labNaturalClock; }
+    int   lab_natural_count(Color turn) const { return st->labNatural[turn]; }
+    int   draw_clock_headroom() const {
+        return labNaturalClock && !st->labClockAfterNull
+                 ? LabNaturalLimit - std::max(st->labNatural[WHITE], st->labNatural[BLACK])
+                 : 120 - st->rule60;
+    }
     u16   chased(Color c);
     Value major_material(Color c) const;
     Value major_material() const;
@@ -208,6 +220,8 @@ class Position {
     StateInfo* st;
     int        gamePly;
     Color      sideToMove;
+    bool       labNaturalClock;
+    static constexpr int LabNaturalLimit = 100;
 
     // Bloom filter for fast repetition filtering
     BloomFilter filter;
@@ -294,8 +308,17 @@ inline Key Position::key() const { return adjust_key60(st->key); }
 
 template<bool AfterMove>
 inline Key Position::adjust_key60(Key k) const {
-    return (st->rule60 < (14 - AfterMove) ? k : k ^ make_key((st->rule60 - (14 - AfterMove)) / 8))
-         ^ (filter[k] ? make_key(14) : 0);
+    Key key = (st->rule60 < (14 - AfterMove) ? k : k ^ make_key((st->rule60 - (14 - AfterMove)) / 8))
+            ^ (filter[k] ? make_key(14) : 0);
+    // Near the lab limit, distinguish TT entries with different clock histories.
+    if (labNaturalClock && std::max(st->labNatural[WHITE], st->labNatural[BLACK]) >= LabNaturalLimit - 24)
+    {
+        const u64 clocks = (u64(st->labNatural[WHITE]) << 32) | (u64(st->labNatural[BLACK]) << 8);
+        const int checks = std::min<int>(st->check10[WHITE], 10)
+                         + 11 * std::min<int>(st->check10[BLACK], 10) + 121 * st->labClockAfterNull;
+        key ^= make_key(clocks + checks + 1024);
+    }
+    return key;
 }
 
 inline Key Position::pawn_key() const { return st->pawnKey; }

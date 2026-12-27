@@ -4,8 +4,56 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import Engine, ICCS, check_root_depth, parse_search, search
+from .uci import Engine, ICCS, check_natural_clock, check_root_depth, parse_search, search
 from . import model
+
+
+def check_clock(engine):
+    def fen_search(board, halfmoves, moves=(), only=None, turn='w'):
+        engine.send('ucinewgame')
+        engine.send(f'position fen {board} {turn} - - {halfmoves} 55'
+                    + (' moves ' + ' '.join(moves) if moves else ''))
+        engine.send('go depth 1' + (' searchmoves ' + only if only else ''))
+        return parse_search(engine.until('bestmove'), 1, 1)
+
+    def score(line):
+        pv, = line['pv']
+        return ('mate', pv['mate']) if 'mate' in pv else ('cp', pv['cp'])
+
+    engine.configure(LabPolicyWeight=0, MultiPV=1, LabNaturalClock=0)
+    rook = '4k4/9/9/9/9/9/4P4/9/9/R3K4'
+    off = fen_search(rook, 99, only='a0a1')
+    assert check_natural_clock(off, 0) == dict(enabled=0, count=99, other=99)
+    assert score(off)[1] > 1, off
+
+    engine.configure(LabNaturalClock=1)
+    below = fen_search(rook, 98, only='a0a1')
+    assert score(below)[1] > 1, below
+    boundary = fen_search(rook, 99, only='a0a1')
+    assert check_natural_clock(boundary, 1) == dict(enabled=1, count=99, other=99)
+    assert score(boundary)[0] == 'cp' and abs(score(boundary)[1]) <= 1, boundary
+
+    capture = '4k4/9/9/9/9/9/4P4/9/p8/R3K4'
+    captures_at_limit = fen_search(capture, 99, only='a0a1')
+    assert score(captures_at_limit)[1] > 1, captures_at_limit
+    reset = fen_search(capture, 99, moves=['a0a1'])
+    assert check_natural_clock(reset, 1) == dict(enabled=1, count=0, other=0)
+
+    for board, move in [('4k4/R1R6/9/9/9/9/4P4/9/9/4K4', 'a8a9'),  # Checkmate
+                        ('3k5/9/4R4/9/9/9/9/9/9/4K4', 'e7e8')]:  # Stalemate
+        terminal = fen_search(board, 99, only=move)
+        assert score(terminal) == ('mate', 1), terminal
+
+    # Synthetic history: verify the tenth check boundary independently on both sides.
+    checks = '4k4/R8/9/9/9/9/4P4/9/9/4K4'
+    cycle = ['a8a9', 'e9e8', 'a9a8', 'e8e9']
+    for turn in ('w', 'b'):
+        for tail, count, other in [(0, 20, 20), (1, 21, 20), (2, 21, 22), (4, 22, 24)]:
+            checked = fen_search(checks, 0, moves=cycle * 5 + cycle[:tail], turn=turn)
+            assert check_natural_clock(checked, 1) == dict(enabled=1, count=count, other=other)
+        checks = '/'.join(reversed(checks.swapcase().split('/')))
+        cycle = [''.join(str(9 - int(c)) if c.isdigit() else c for c in m) for m in cycle]
+    engine.configure(LabNaturalClock=0)
 
 
 def check(binary, net):
@@ -22,6 +70,7 @@ def check(binary, net):
         engine.send('go depth 4')
         move = list(engine.until('bestmove'))[-1].split()[1]
         assert ICCS.fullmatch(move) and move in masks[0]
+        check_clock(engine)
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / 'synthetic.lab'
             weights = model.init(166)
@@ -82,7 +131,7 @@ def check(binary, net):
                 assert 'ERROR LabPolicyFile' in str(error)
             else:
                 raise AssertionError('Bad weights accepted')
-        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search and root depth OK')
+        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth and natural draw clock OK')
 
 
 if __name__ == '__main__':

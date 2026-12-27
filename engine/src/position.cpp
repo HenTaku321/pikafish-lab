@@ -249,6 +249,9 @@ std::optional<PositionSetError> Position::set(const string& fenStr, StateInfo* s
     if (st->rule60 < 0 || st->rule60 > 119)
         return PositionSetError("Unsupported position. Rule60 counter out of range.");
 
+    // A bare FEN has no check history. With startpos and moves these clocks are exact.
+    st->labNatural[WHITE] = st->labNatural[BLACK] = st->rule60;
+
     if (gamePly < 0 || gamePly > 100000)
         return PositionSetError("Unsupported position. Game ply out of range.");
 
@@ -569,7 +572,12 @@ void Position::do_move(Move                      m,
     // Increment ply counters. Clamp to 10 checks for each side in rule 60
     // In particular, rule60 will be reset to zero later on in case of a capture.
     ++gamePly;
-    if (!givesCheck || ++st->check10[sideToMove] <= 10)
+    const bool counted = !givesCheck || ++st->check10[sideToMove] <= 10;
+    // The referee exempts only the final side-to-move's own checks after its tenth.
+    // Legacy check10 grows on some replies too, but only after exceeding ten.
+    st->labNatural[sideToMove] += counted;
+    ++st->labNatural[~sideToMove];
+    if (counted)
     {
         if (st->check10[~sideToMove] > 10 && st->previous->checkersBB)
             ++st->check10[~sideToMove];
@@ -625,6 +633,8 @@ void Position::do_move(Move                      m,
 
         // Reset rule 60 counter
         st->check10[WHITE] = st->check10[BLACK] = st->rule60 = 0;
+        st->labNatural[WHITE] = st->labNatural[BLACK] = 0;
+        st->labClockAfterNull = false;
     }
     else
         dp.remove_sq = SQ_NONE;
@@ -940,7 +950,8 @@ void Position::do_null_move(StateInfo& newSt) {
 
     st->key ^= Zobrist::side;
 
-    st->pliesFromNull = 0;
+    st->pliesFromNull     = 0;
+    st->labClockAfterNull = true;
 
     st->capturedPiece = NO_PIECE;
 
@@ -1277,6 +1288,16 @@ Value Position::detect_chases(int d, int ply) {
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
 bool Position::rule_judge(Value& result, int ply) {
 
+    // A legal terminal outranks the lab clock, which in turn precedes repetition
+    // in the fixed referee. Null moves are search-only and invalidate the exact
+    // history until a capture resets both clocks.
+    const bool useLabClock = labNaturalClock && !st->labClockAfterNull;
+    if (useLabClock && st->labNatural[sideToMove] >= LabNaturalLimit)
+    {
+        result = MoveList<LEGAL>(*this).size() ? VALUE_DRAW : mated_in(ply);
+        return true;
+    }
+
     // Restore rule 60 by adding back the checks
     int end = std::min(st->rule60 + std::max(0, st->check10[WHITE] - 10)
                          + std::max(0, st->check10[BLACK] - 10),
@@ -1340,7 +1361,7 @@ bool Position::rule_judge(Value& result, int ply) {
     }
 
     // 60 move rule
-    if (st->rule60 >= 120)
+    if (!useLabClock && st->rule60 >= 120)
     {
         result = MoveList<LEGAL>(*this).size() ? VALUE_DRAW : mated_in(ply);
         return true;

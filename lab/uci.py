@@ -6,6 +6,7 @@ import subprocess
 
 ICCS = re.compile('[a-i][0-9][a-i][0-9]')
 ROOT_DEPTH_FIELDS = {'target', 'min', 'lines', 'attempts', 'full'}
+NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 
 
 class Engine:
@@ -75,22 +76,31 @@ class Engine:
         self.close()
 
 
+def _integer_trace(line, previous, fields, name):
+    try:
+        items = line.split()[3:]
+        parsed = dict(item.split('=', 1) for item in items)
+        if previous is None and len(items) == len(fields) and parsed.keys() == fields:
+            return {key: int(value) for key, value in parsed.items()}
+    except ValueError:
+        pass
+    raise ValueError(f'Malformed or duplicate {name} trace')
+
+
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = None
+    root_depth = natural_clock = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
             trace = dict(item.split('=', 1) for item in line.split()[3:])
             continue
         if line.startswith('info string lab-root-depth '):
-            fields = line.split()[3:]
-            parsed = dict(item.split('=', 1) for item in fields)
-            if (root_depth is not None or len(fields) != len(ROOT_DEPTH_FIELDS)
-                    or parsed.keys() != ROOT_DEPTH_FIELDS):
-                raise ValueError('Malformed or duplicate root depth trace')
-            root_depth = {key: int(value) for key, value in parsed.items()}
+            root_depth = _integer_trace(line, root_depth, ROOT_DEPTH_FIELDS, 'root depth')
+            continue
+        if line.startswith('info string lab-natural-clock '):
+            natural_clock = _integer_trace(line, natural_clock, NATURAL_CLOCK_FIELDS, 'natural clock')
             continue
         if line.startswith('bestmove '):
             best = line.split()[1]
@@ -119,6 +129,8 @@ def parse_search(lines, depth, multi):
     result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
     if root_depth is not None:
         result['root_depth'] = root_depth
+    if natural_clock is not None:
+        result['natural_clock'] = natural_clock
     return result
 
 
@@ -131,6 +143,15 @@ def check_root_depth(line, full):
             or not 1 <= record['min'] <= record['target'] or record['attempts'] < record['lines']
             or record['full'] != full or (full and record['min'] != record['target'])):
         raise ValueError('Missing or inconsistent root depth trace')
+
+
+def check_natural_clock(line, enabled):
+    record = line.get('natural_clock')
+    if (not isinstance(record, dict) or record.keys() != NATURAL_CLOCK_FIELDS
+            or any(type(v) is not int for v in record.values()) or record['enabled'] != enabled
+            or min(record['count'], record['other']) < 0):
+        raise ValueError('Missing or inconsistent natural clock trace')
+    return record
 
 
 def search(engine, history, depth, multi=2):
