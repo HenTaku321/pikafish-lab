@@ -39,6 +39,23 @@ journalctl --user -u pikafish-lab.service --no-pager -n 10
 试验结束后继续剩余全库导出。省略 --expand 则不追加。首轮模型始终只使用第一批棋谱，追加不影响它。
 收到 429 或 Retry-After 时保留检查点并退出，冷却期后手动恢复。无登录、无并发、请求起点至少相隔 3 秒。
 
+### 残局保护与中局搜索对照
+
+B 组仍逐手运行模型。当前盘面双方车、炮、马合计不超过两枚时，不抽样次选；
+这些回合记为 sparse_turns，仍计入总着数。禁着、避重和终局仍由原裁判处理。
+
+保持压力、权重、种子及首批样本固定，只扫描中局搜索档位：
+
+~~~sh
+./run --background campaign --require-sample --pressures 48 --initiatives 0 1 2 --expand --expect-commit "$(git rev-parse HEAD)"
+~~~
+
+LabInitiative 默认是 0（不调整晚着缩减）。1 和 2 在非简化根局面、己方前三次 PV 行棋中，
+对非吃子的将军或车马炮兵过河着最多减轻一层或两层晚着缩减，不给着法加分，不改变规定深度。
+同档 A/B 的搜索配置相同，每档从第 1 局配对。B 组一旦通过主集即停止扫描，进入盲测。
+单独复盘用 arena 的 --initiative 和 --pressure 指定对应参数。配对时全局 progress.txt 显示 B 组，
+A 组仍有独立记录。
+
 ### 单独运行各阶段
 
 ~~~sh
