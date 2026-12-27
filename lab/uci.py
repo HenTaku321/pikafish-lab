@@ -72,3 +72,50 @@ class Engine:
 
     def __exit__(self, *args):
         self.close()
+
+
+def parse_search(lines, depth, multi):
+    rows = {}
+    trace = None
+    best = None
+    for line in lines:
+        if line.startswith('info string lab '):
+            trace = dict(item.split('=', 1) for item in line.split()[3:])
+            continue
+        if line.startswith('bestmove '):
+            best = line.split()[1]
+            continue
+        if not line.startswith('info depth '):
+            continue
+        words = line.split()
+        if 'score' not in words or 'pv' not in words or 'lowerbound' in words or 'upperbound' in words:
+            continue
+        def num(name, default):
+            return int(words[words.index(name) + 1]) if name in words else default
+        if num('depth', -1) != depth:
+            continue
+        i = num('multipv', 1)
+        pos = words.index('score') + 1
+        kind = words[pos]
+        moves = words[words.index('pv') + 1:][:8]
+        if kind not in ('cp', 'mate') or not moves or not all(ICCS.fullmatch(m) for m in moves):
+            raise ValueError('Bad UCI variation')
+        rows[i] = dict(d=depth, i=i, n=num('nodes', 0), t=num('time', 0), pv=moves,
+                       **{kind: int(words[pos + 1])})
+    pv = [rows[i] for i in sorted(rows)]
+    if (not pv or list(sorted(rows)) != list(range(1, len(pv) + 1)) or len(pv) > multi
+            or len(set(v['pv'][0] for v in pv)) != len(pv) or best not in {v['pv'][0] for v in pv}):
+        raise ValueError('Missing or inconsistent UCI lines')
+    return dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
+
+
+def search(engine, history, depth, multi=2):
+    if not all(ICCS.fullmatch(m) for m in history):
+        raise ValueError('Invalid history')
+    engine.configure(MultiPV=multi)
+    engine.send('ucinewgame')
+    engine.send('isready')
+    list(engine.until('readyok'))
+    engine.send('position startpos' + (' moves ' + ' '.join(history) if history else ''))
+    engine.send(f'go depth {int(depth)}')
+    return parse_search(engine.until('bestmove'), depth, multi)

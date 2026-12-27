@@ -30,6 +30,7 @@
 #include <utility>
 
 #include "evaluate.h"
+#include "lab_policy.h"
 #include "history.h"
 #include "misc.h"
 #include "movegen.h"
@@ -249,11 +250,16 @@ void Search::Worker::start_searching() {
     if (!uciPvSent || bestThread != this)
         main_manager()->output_pv(*bestThread, threads, tt, bestThread->rootDepth);
 
+    // Never replace the reported MultiPV scores with policy scores. Require a
+    // completed iteration on the worker which produced the final PV.
+    const int pick = Lab::choose(bestThread->rootPos, bestThread->rootMoves, options,
+                                 uciPvSent && bestThread == this);
+    const auto& chosen = bestThread->rootMoves[pick].pv;
     std::string ponder;
-    if (bestThread->rootMoves[0].pv.size() > 1)
-        ponder = UCIEngine::move(bestThread->rootMoves[0].pv[1]);
+    if (chosen.size() > 1)
+        ponder = UCIEngine::move(chosen[1]);
 
-    auto bestmove = UCIEngine::move(bestThread->rootMoves[0].pv[0]);
+    auto bestmove = UCIEngine::move(chosen[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
 
@@ -304,6 +310,9 @@ bool Search::Worker::iterative_deepening() {
     }
 
     usize multiPV = usize(options["MultiPV"]);
+    if (Lab::enabled(options))
+        multiPV = std::max(multiPV, usize(2));
+    const int pressure = options["LabPressure"];
 
     multiPV = std::min(multiPV, rootMoves.size());
 
@@ -361,6 +370,11 @@ bool Search::Worker::iterative_deepening() {
 
             // Adjust optimism based on root move's averageScore
             optimism[us]  = 92 * avg / (std::abs(avg) + 96);
+            // Favour practical play at near-equal roots. Fade towards the
+            // original evaluation for decisive lines and late quiet endings.
+            const int balance = std::max(0, 160 - std::abs(avg));
+            const int activity = std::clamp(120 - rootPos.rule60_count(), 0, 120);
+            optimism[us] += pressure * balance * activity / (160 * 120);
             optimism[~us] = -optimism[us];
 
             // Start with a small aspiration window and, in the case of a fail

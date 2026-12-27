@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "evaluate.h"
+#include "lab_policy.h"
 #include "misc.h"
 #include "nnue/network.h"
 #include "nnue/nnue_common.h"
@@ -107,6 +108,18 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add("nodestime", Option(0, 0, 10000));
 
     options.add("UCI_ShowWDL", Option(false));
+    options.add("LabPressure", Option(24, 0, 96));
+    options.add("LabPolicyFile", Option("", [](const Option& o) -> std::optional<std::string> {
+        const auto path = std::string(o);
+        if (!Lab::load(path))
+            return "ERROR LabPolicyFile missing or invalid";
+        return path.empty() ? "LabPolicy unloaded" : "LabPolicy ready";
+    }));
+    options.add("LabPolicyWeight", Option(100, 0, 400));
+    options.add("LabSeed", Option(166, 0, 2147483647));
+    options.add("LabNearEqualCp", Option(6, 0, 20));
+    options.add("LabMaxTopCp", Option(40, 0, 100));
+    options.add("LabTau", Option(8, 1, 64));
 
     options.add(  //
       "EvalFile", Option(EvalFileDefaultName, [this](const Option& o) {

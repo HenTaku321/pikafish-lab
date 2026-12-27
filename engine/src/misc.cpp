@@ -177,7 +177,7 @@ std::string engine_version_info() {
 }
 
 std::string engine_info(bool to_uci) {
-    return engine_version_info() + (to_uci ? "\nid author " : " by ")
+    return "Pikafish Lab / " + engine_version_info() + (to_uci ? "\nid author " : " by ")
          + "the Pikafish developers (see AUTHORS file)";
 }
 

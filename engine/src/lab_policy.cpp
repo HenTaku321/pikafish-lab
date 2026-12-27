@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "lab_policy.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <type_traits>
+
+#include "misc.h"
+#include "position.h"
+#include "uci.h"
+#include "ucioption.h"
+
+namespace Stockfish::Lab {
+namespace {
+constexpr int Actions = 2086;
+constexpr int Squares = 90;
+
+// PFLAB001: little endian uint16 action map and float32 row-major tensors.
+struct Policy {
+    std::array<uint16_t, Actions> code;
+    float w[1260][64], b[64], v[64][32], c[32], u[32][Actions], d[Actions];
+
+    int index(Move move, Color side) const {
+        auto sq = [side](Square s) { return side == WHITE ? s : flip_rank(s); };
+        int target = sq(move.from_sq()) * Squares + sq(move.to_sq());
+        auto it = std::lower_bound(code.begin(), code.end(), target);
+        return it != code.end() && *it == target ? int(it - code.begin()) : -1;
+    }
+
+    std::array<float, 32> hidden(const Position& pos) const {
+        float first[64];
+        std::copy_n(b, 64, first);
+        const Color side = pos.side_to_move();
+        for (int i = 0; i < Squares; ++i)
+        {
+            Piece pc = pos.piece_on(Square(i));
+            if (pc == NO_PIECE)
+                continue;
+            const int plane = int(type_of(pc)) - 1 + 7 * (color_of(pc) != side);
+            const int sq = side == WHITE ? i : int(flip_rank(Square(i)));
+            for (int j = 0; j < 64; ++j)
+                first[j] += w[plane * Squares + sq][j];
+        }
+        std::array<float, 32> second;
+        for (int j = 0; j < 32; ++j)
+        {
+            float sum = c[j];
+            for (int k = 0; k < 64; ++k)
+                sum += std::max(0.f, first[k]) * v[k][j];
+            second[j] = std::max(0.f, sum);
+        }
+        return second;
+    }
+
+    float logit(const std::array<float, 32>& h, int id) const {
+        float sum = d[id];
+        for (int k = 0; k < 32; ++k)
+            sum += h[k] * u[k][id];
+        return sum;
+    }
+};
+
+std::unique_ptr<Policy> policy;
+
+bool safe_second(Position& pos, Move m) {
+    StateInfo next;
+    pos.do_move(m, next);
+    Value ruling = VALUE_NONE;
+    bool ok = !pos.rule_judge(ruling, 1) && ruling == VALUE_NONE;
+    for (auto* prior = next.previous; ok && prior; prior = prior->previous)
+        ok = prior->key != next.key;
+    pos.undo_move(m);
+    return ok;
+}
+
+// A reproducible uniform variate, independent of thread scheduling and search time.
+double draw(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return double((x ^ (x >> 31)) >> 11) * 0x1.0p-53;
+}
+
+template<typename T>
+bool read_field(std::ifstream& f, T& x) {
+    return bool(f.read(reinterpret_cast<char*>(&x), sizeof x));
+}
+
+template<typename T>
+bool valid(const T& x) {
+    if constexpr (std::is_array_v<T>)
+    {
+        for (auto& y : x)
+            if (!valid(y))
+                return false;
+        return true;
+    }
+    else
+        return std::isfinite(x) && std::abs(x) <= 1024.f;
+}
+}  // namespace
+
+bool load(const std::string& path) {
+    policy.reset();
+    if (path.empty())
+        return true;
+    std::ifstream f(path_from_utf8(path), std::ios::binary);
+    char magic[8];
+    auto p = std::make_unique<Policy>();
+    if (!read_field(f, magic) || std::string(magic, 8) != "PFLAB001" || !read_field(f, p->code)
+        || !read_field(f, p->w) || !read_field(f, p->b) || !read_field(f, p->v)
+        || !read_field(f, p->c) || !read_field(f, p->u) || !read_field(f, p->d)
+        || f.peek() != std::ifstream::traits_type::eof() || p->code.back() >= Squares * Squares
+        || !std::is_sorted(p->code.begin(), p->code.end())
+        || std::adjacent_find(p->code.begin(), p->code.end()) != p->code.end()
+        || !valid(p->w) || !valid(p->b) || !valid(p->v) || !valid(p->c) || !valid(p->u) || !valid(p->d))
+        return false;
+    policy = std::move(p);
+    return true;
+}
+
+bool enabled(const OptionsMap& options) { return policy && int(options["LabPolicyWeight"]) > 0; }
+
+int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts, bool completed) {
+    if (!enabled(opts))
+        return 0;
+    const bool two = completed && lines.size() >= 2 && !lines[0].is_inexact() && !lines[1].is_inexact()
+                  && !is_decisive(lines[0].uciScore) && !is_decisive(lines[1].uciScore)
+                  && lines[0].score != -VALUE_INFINITE && lines[1].score != -VALUE_INFINITE;
+    const int i = policy->index(lines[0].pv[0], pos.side_to_move());
+    const int j = two ? policy->index(lines[1].pv[0], pos.side_to_move()) : -1;
+    if (i < 0 || (two && j < 0))
+    {
+        sync_cout << "info string ERROR LabPolicy action missing" << sync_endl;
+        return 0;
+    }
+    const auto h = policy->hidden(pos);
+    const double a = policy->logit(h, i);
+    const double b = two ? policy->logit(h, j) : 0.;
+    const int top = two ? UCIEngine::to_cp(lines[0].uciScore, pos) : 0;
+    const int gap = two ? top - UCIEngine::to_cp(lines[1].uciScore, pos) : 0;
+    const bool eligible = two && !pos.checkers() && top >= 0 && top <= int(opts["LabMaxTopCp"])
+                       && gap >= 0 && gap <= int(opts["LabNearEqualCp"])
+                       && safe_second(pos, lines[1].pv[0]);
+    const double delta = (b - a) * int(opts["LabPolicyWeight"]) / 100. - double(gap) / int(opts["LabTau"]);
+    const double p2 = eligible ? 1. / (1. + std::exp(-std::clamp(delta, -60., 60.))) : 0.;
+    const int pick = draw(uint64_t(pos.key()) ^ uint64_t(int(opts["LabSeed"]))) < p2;
+    sync_cout << "info string lab policy=1 eligible=" << int(eligible) << " pick=" << pick
+              << " i=" << i << " j=" << j << " a=" << a << " b=" << b << " p2=" << p2 << sync_endl;
+    return pick;
+}
+}  // namespace Stockfish::Lab

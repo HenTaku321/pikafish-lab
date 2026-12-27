@@ -1,6 +1,11 @@
 """Run against the actual Actions artifact, without any private data."""
 import sys
-from .uci import Engine, ICCS
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import math
+import numpy as np
+from .uci import Engine, ICCS, search
+from . import model
 
 
 def check(binary, net):
@@ -17,7 +22,40 @@ def check(binary, net):
         engine.send('go depth 4')
         move = list(engine.until('bestmove'))[-1].split()[1]
         assert ICCS.fullmatch(move) and move in masks[0]
-        print('UCI, legal masks and search OK')
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'synthetic.lab'
+            weights = model.init(166)
+            model.export(f, weights)
+            info = engine.configure(LabPolicyFile=f, LabPolicyWeight=100, LabSeed=166, LabPressure=24)
+            assert 'info string LabPolicy ready' in info
+            board = model.initial()
+            for hist in ([], ['b2e2']):
+                black = bool(hist)
+                if black:
+                    model.advance(board, hist[0])
+                x = np.zeros((1, 1260), 'f')
+                x[0, model.features(board, black)] = 1
+                logits = model.forward(weights, x)[-1][0]
+                out = search(engine, hist, 5)
+                trace = out['trace']
+                assert trace['policy'] == '1'
+                assert out['best'] == out['pv'][int(trace['pick'])]['pv'][0]
+                for index, key, val in [(0, 'i', 'a'), (1, 'j', 'b')]:
+                    action = model.label(out['pv'][index]['pv'][0], black)
+                    assert int(trace[key]) == action, (trace, action)
+                    assert math.isclose(float(trace[val]), float(logits[action]), abs_tol=2e-5, rel_tol=1e-5)
+                other = search(engine, hist, 5)
+                assert trace == other['trace'] and out['best'] == other['best']
+            engine.configure(LabPolicyWeight=0)
+            assert search(engine, [], 4)['trace'] is None
+            f.write_bytes(b'invalid')
+            try:
+                engine.configure(LabPolicyFile=f)
+            except RuntimeError as error:
+                assert 'ERROR LabPolicyFile' in str(error)
+            else:
+                raise AssertionError('Bad weights accepted')
+        print('UCI, legal masks, dual-side C++/NumPy logits and seeded search OK')
 
 
 if __name__ == '__main__':
