@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -145,6 +146,35 @@ void UCIEngine::loop() {
             sync_cout << "readyok" << sync_endl;
 
         // Add custom non-UCI commands, mainly for debugging purposes.
+        else if (token == "labreplay")
+        {
+            // Replay a standard game independently of the UCI position. A single
+            // reply contains every pre-move legal mask, or no prefix on failure.
+            Position               board;
+            std::deque<StateInfo>  states(1);
+            std::ostringstream     masks;
+            std::string            text;
+            bool                   valid = !board.set(StartFEN, &states.back());
+            while (valid && is >> text)
+            {
+                Move chosen = Move::none();
+                masks << ' ';
+                for (Move move : MoveList<LEGAL>(board))
+                {
+                    std::string iccs = UCIEngine::move(move);
+                    masks << iccs;
+                    if (text == iccs)
+                        chosen = move;
+                }
+                valid = chosen != Move::none() && states.size() <= 1024;
+                if (valid)
+                {
+                    states.emplace_back();
+                    board.do_move(chosen, states.back());
+                }
+            }
+            sync_cout << "labreplay" << (valid ? masks.str() : " invalid") << sync_endl;
+        }
         else if (token == "flip")
         {
             if (auto err = engine.flip())

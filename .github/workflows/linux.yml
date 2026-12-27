@@ -1,0 +1,45 @@
+name: Linux UCI
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          curl --fail --location --retry 2 --max-time 180 --proto '=https' -o engine/src/pikafish.nnue \
+            https://github.com/HenTaku321/dart-multistockfish/releases/download/pikafish-net-532c3ff216/pikafish.nnue
+          echo '10b84dd80bb4e324aa389cab327feeb7b4c44578e35a86105d4fcd5f840c3ac7  engine/src/pikafish.nnue' | sha256sum -c -
+      - name: Compile and record provenance
+        run: |
+          set -euo pipefail
+          make -C engine/src -j2 build ARCH=x86-64-avx2 COMP=gcc
+          mkdir -p dist
+          cp engine/src/pikafish dist/pikafish-lab
+          cp engine/Copying.txt engine/AUTHORS dist/
+          printf '%s\n' "$GITHUB_SHA" >dist/HEAD
+          printf 'https://github.com/%s/tree/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >dist/SOURCE
+          echo 'make -C engine/src -j2 build ARCH=x86-64-avx2 COMP=gcc' >dist/BUILD
+          g++ --version >>dist/BUILD
+          sha256sum engine/src/pikafish.nnue >>dist/BUILD
+          (cd dist && sha256sum HEAD SOURCE BUILD pikafish-lab AUTHORS Copying.txt >SHA256SUMS)
+      - name: Synthetic tests and real UCI smoke test
+        run: |
+          python3 -m pip install --only-binary=:all: numpy==2.2.6
+          python3 -B -m unittest discover -s tests -v
+          python3 -B -m lab.smoke dist/pikafish-lab engine/src/pikafish.nnue
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pikafish-lab-linux-avx2-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
