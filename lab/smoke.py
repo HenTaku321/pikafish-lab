@@ -55,8 +55,15 @@ def check(binary, net):
                 assert trace['policy'] == '1' and trace['majors'] == '2'
                 assert trace['eligible'] == trace['pick'] == '0' and float(trace['p2']) == 0
                 assert out['best'] == out['pv'][0]['pv'][0]
-            engine.configure(LabPolicyWeight=0)
-            assert search(engine, [], 4)['trace'] is None
+            for initiative in (0, 1, 2):
+                engine.configure(LabInitiative=initiative, LabPolicyWeight=100)
+                styled = search(engine, [], 7)
+                engine.configure(LabPolicyWeight=0)
+                control = search(engine, [], 7)
+                assert control['trace'] is None and styled['trace']['policy'] == '1'
+                # Style may choose a different move, but must not alter scores.
+                for x, y in zip(styled['pv'], control['pv'], strict=True):
+                    assert x['pv'] == y['pv'] and x.get('cp') == y.get('cp')
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)

@@ -109,6 +109,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
 
     options.add("UCI_ShowWDL", Option(false));
     options.add("LabPressure", Option(24, 0, 96));
+    options.add("LabInitiative", Option(0, 0, 2));
     options.add("LabPolicyFile", Option("", [](const Option& o) -> std::optional<std::string> {
         const auto path = std::string(o);
         if (!Lab::load(path))

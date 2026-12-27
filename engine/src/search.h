@@ -350,6 +350,7 @@ class Worker {
     int                selDepth, nmpMinPly;
 
     Value optimism[COLOR_NB];
+    int   labInitiative = 0;
 
     Position  rootPos;
     StateInfo rootState;

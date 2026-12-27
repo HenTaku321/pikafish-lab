@@ -313,6 +313,7 @@ bool Search::Worker::iterative_deepening() {
     if (Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
     const int pressure = options["LabPressure"];
+    labInitiative = Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
 
     multiPV = std::min(multiPV, rootMoves.size());
 
@@ -1309,6 +1310,19 @@ moves_loop:  // When in check, search starts here
         // Scale up reductions for expected ALL nodes
         if (allNode)
             r += r * 254 / (256 * depth + 255);
+
+        // Give late attacking candidates a less reduced first look. Only at
+        // our first three PV turns, never extend beyond the unreduced search.
+        // No move bonus is added to the evaluated or reported PV scores.
+        if (PvNode && labInitiative && ss->ply <= 4 && ss->ply % 2 == 0 && depth >= 5
+            && moveCount > 1 && !ss->inCheck && !capture && r >= 1024)
+        {
+            PieceType pt = type_of(movedPiece);
+            bool enters = (pt == ROOK || pt == KNIGHT || pt == CANNON || pt == PAWN)
+                       && (HalfBB[us] & move.from_sq()) && (HalfBB[~us] & move.to_sq());
+            if (givesCheck || enters)
+                r = std::max(0, r - 1024 * labInitiative);
+        }
 
         // Apply the computed LMR
         if (depth >= 2 && moveCount > 1)
