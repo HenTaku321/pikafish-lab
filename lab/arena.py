@@ -174,6 +174,8 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
     goal, fixtures = kit.verify_kit()
     if any(p.group == 'B' for p in policies):
         model = checked_model(model)
+    else:
+        model = None
     inputs = provenance(binary, fixtures)
     arms = [Round(p, inputs, model, replay) for p in policies]
     if not arms or len({a.policy.group for a in arms}) != len(arms):
@@ -216,6 +218,15 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
             side, prefix, game = kit.opening(row, ask, expected[index-1] if primary else None)
             pair = dict(version=arm.version, split=split, index=index, id=row['id'], side=side, prefix=prefix)
 
+            baseline = None
+
+            def old_search(hist, width):
+                nonlocal baseline
+                if baseline is None:
+                    baseline = kit.baseline_cache(index, prefix) if primary else {}
+                line = baseline.get((tuple(hist), width))
+                return line if line is not None else reference_search(hist, width)
+
             def fixed(hist, width):
                 if primary and hist == prefix and width == 2:
                     opening = first[index]
@@ -223,6 +234,9 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
                         raise ValueError('Unexpected reference prefix')
                     check_line(opening, 14, 2)
                     return opening
+                # Historical records are only used while reproducing the old player.
+                if name == 'old':
+                    return cache.lookup('baseline:' + ref_key, hist, 14, width, lambda: old_search(hist, width))
                 return cache.lookup(ref_key, hist, 14, width, lambda: reference_search(hist, width))
 
             def candidate(hist, width):
