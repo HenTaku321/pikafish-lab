@@ -48,6 +48,9 @@ def trace_pick(line, policy):
         return False
     if not trace or trace.get('policy') != '1':
         raise ValueError('Missing human policy trace')
+    majors = int(trace.get('majors', -1))
+    if not 0 <= majors <= 12 or (majors <= 2 and trace['eligible'] != '0'):
+        raise ValueError('Invalid policy material gate')
     pick, eligible, p2 = int(trace['pick']), int(trace['eligible']), float(trace['p2'])
     if (not 0 <= pick <= eligible <= 1 or not 0 <= p2 <= 1 or (not eligible and p2 != 0)
             or not all(math.isfinite(float(trace[k])) for k in ('a', 'b'))
@@ -96,6 +99,7 @@ def trial_move(history, search, ask, policy, stats):
     line, info, picked = analyze(2)
     if policy.group == 'B':
         stats['inferences'] += 1
+        stats['sparse_turns'] += int(line['trace']['majors']) <= 2
         stats['eligible'] += int(line['trace']['eligible'])
         stats['picked'] += picked
     choice = select(line, info, picked)
@@ -143,7 +147,7 @@ def play(game, prefix, side, fixed, search, ask, goal, policy=None, tick=None):
             out = dict(hist=history, winner=winner, reason=reason, result=result, decisions=decisions,
                        end_score_cp=end_score, turns=stats['turns'], ms=stats['ms'], alt=stats['alt'],
                        quiet_alt=stats['quiet_alt'], policy={k: v for k, v in stats.items()
-                       if k in ('inferences', 'eligible', 'picked') or k.startswith('gap_')})
+                       if k in ('inferences', 'eligible', 'picked', 'sparse_turns') or k.startswith('gap_')})
             goal.validate(out, side, prefix)
             return out
         if not our_turn:

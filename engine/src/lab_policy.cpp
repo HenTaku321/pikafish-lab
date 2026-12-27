@@ -126,6 +126,10 @@ bool load(const std::string& path) {
 
 bool enabled(const OptionsMap& options) { return policy && int(options["LabPolicyWeight"]) > 0; }
 
+int major_count(const Position& pos) {
+    return pos.count<ROOK>() + pos.count<KNIGHT>() + pos.count<CANNON>();
+}
+
 int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts, bool completed) {
     if (!enabled(opts))
         return 0;
@@ -144,14 +148,19 @@ int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts
     const double b = two ? policy->logit(h, j) : 0.;
     const int top = two ? UCIEngine::to_cp(lines[0].uciScore, pos) : 0;
     const int gap = two ? top - UCIEngine::to_cp(lines[1].uciScore, pos) : 0;
-    const bool eligible = two && !pos.checkers() && top >= 0 && top <= int(opts["LabMaxTopCp"])
+    // Still infer both logits in sparse endings. Avoid spending style choices
+    // on shuffling when the board has at most two rooks, cannons or knights.
+    const int majors = major_count(pos);
+    const bool eligible = majors > 2 && two && !pos.checkers() && top >= 0
+                       && top <= int(opts["LabMaxTopCp"])
                        && gap >= 0 && gap <= int(opts["LabNearEqualCp"])
                        && safe_second(pos, lines[1].pv[0]);
     const double delta = (b - a) * int(opts["LabPolicyWeight"]) / 100. - double(gap) / int(opts["LabTau"]);
     const double p2 = eligible ? 1. / (1. + std::exp(-std::clamp(delta, -60., 60.))) : 0.;
     const int pick = draw(uint64_t(pos.key()) ^ uint64_t(int(opts["LabSeed"]))) < p2;
     sync_cout << "info string lab policy=1 eligible=" << int(eligible) << " pick=" << pick
-              << " i=" << i << " j=" << j << " a=" << a << " b=" << b << " p2=" << p2 << sync_endl;
+              << " i=" << i << " j=" << j << " a=" << a << " b=" << b << " p2=" << p2
+              << " majors=" << majors << sync_endl;
     return pick;
 }
 }  // namespace Stockfish::Lab

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import Engine, ICCS, search
+from .uci import Engine, ICCS, parse_search, search
 from . import model
 
 
@@ -38,7 +38,7 @@ def check(binary, net):
                 logits = model.forward(weights, x)[-1][0]
                 out = search(engine, hist, 5)
                 trace = out['trace']
-                assert trace['policy'] == '1'
+                assert trace['policy'] == '1' and trace['majors'] == '12'
                 assert out['best'] == out['pv'][int(trace['pick'])]['pv'][0]
                 for index, key, val in [(0, 'i', 'a'), (1, 'j', 'b')]:
                     action = model.label(out['pv'][index]['pv'][0], black)
@@ -46,6 +46,15 @@ def check(binary, net):
                     assert math.isclose(float(trace[val]), float(logits[action]), abs_tol=2e-5, rel_tol=1e-5)
                 other = search(engine, hist, 5)
                 assert trace == other['trace'] and out['best'] == other['best']
+            # A rook and two guards per side: still run inference, never sample.
+            for side in ('w', 'b'):
+                engine.send(f'position fen r2ak4/4a4/9/9/9/9/9/9/4A4/R3KA3 {side} - - 0 55')
+                engine.send('go depth 5')
+                out = parse_search(engine.until('bestmove'), 5, 2)
+                trace = out['trace']
+                assert trace['policy'] == '1' and trace['majors'] == '2'
+                assert trace['eligible'] == trace['pick'] == '0' and float(trace['p2']) == 0
+                assert out['best'] == out['pv'][0]['pv'][0]
             engine.configure(LabPolicyWeight=0)
             assert search(engine, [], 4)['trace'] is None
             f.write_bytes(b'invalid')

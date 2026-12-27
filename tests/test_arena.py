@@ -12,7 +12,7 @@ from lab.match import Policy, play, select, trace_pick, trial_move
 def line(pick=0, width=2, depth=17):
     moves = ['b0c2', 'h0g2', 'b2e2', 'h2e2'][:width]
     pv = [dict(i=i+1, pv=[m], cp=19-i*3, t=11+i, d=depth) for i, m in enumerate(moves)]
-    trace = dict(policy='1', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
+    trace = dict(policy='1', majors='12', pick=str(pick), eligible='1', i='1', j='2', a='0', b='0.1', p2='.4')
     return dict(best=moves[pick], dep=depth, multi=width, pv=pv, trace=trace)
 
 
@@ -59,6 +59,23 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(select(line(1), ruling(**changes), True), ('h0g2', 'vary'))
         self.assertEqual(select(line(1), ruling(adjudicatedDraw=True, move='h0g2'), True),
                          ('h0g2', 'adjudicated_draw'))
+
+    def test_sparse_ending_is_inferred_but_not_sampled(self):
+        for majors in ['0', '1', '2', '-1', '13']:
+            candidate = line(1)
+            candidate['trace']['majors'] = majors
+            with self.assertRaisesRegex(ValueError, 'material gate'):
+                trace_pick(candidate, Policy('B'))
+        candidate = line(1)
+        candidate['trace']['majors'] = '3'
+        self.assertTrue(trace_pick(candidate, Policy('B')))
+        candidate = line()
+        candidate['trace'].update(majors='2', eligible='0', p2='0')
+        stats = Counter()
+        move, mode, _ = trial_move([], lambda h, w: candidate, lambda **kw: ruling(), Policy('B'), stats)
+        self.assertEqual((move, mode), ('b0c2', 'pv1'))
+        self.assertEqual((stats['inferences'], stats['sparse_turns'], stats['eligible'], stats['quiet_alt']),
+                         (1, 1, 0, 0))
 
     def test_no_silent_fallback(self):
         self.assertTrue(trace_pick(line(1), Policy('B')))
