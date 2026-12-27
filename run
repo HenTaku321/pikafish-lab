@@ -11,8 +11,8 @@ if [[ "${1:-}" == --background ]]; then opts=(); shift; fi
 case "${1:-}" in
   status) systemctl --user is-active pikafish-lab.service || :; exec python3 -B -m lab.status "$state";;
   stop) touch "$state/STOP"; exit;;
-  collect|train|arena|campaign|check|smoke) ;;
-  *) echo 'Usage: ./run [--background] {check|collect|train|arena|campaign|smoke|status|stop} [options]' >&2; exit 2;;
+  collect|train|arena|campaign|continuation|check|smoke) ;;
+  *) echo 'Usage: ./run [--background] {check|collect|train|arena|campaign|continuation|smoke|status|stop} [options]' >&2; exit 2;;
 esac
 exec systemd-run --user --unit=pikafish-lab --collect "${opts[@]}" --working-directory="$root" \
   -p CPUQuota=100% -p MemoryHigh=1G -p MemoryMax=1536M -p MemorySwapMax=0 \
