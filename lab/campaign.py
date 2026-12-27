@@ -45,7 +45,7 @@ def experiment(binary, model, policies, expand, progress):
         reports = arena.matches(binary, policies, model, limit=target)
         b = next(r for r in reports if r['group'] == 'B')
         progress('results', reports=reports)
-        if target is None:
+        if target is None or b['stop']:
             return b
         if b['main_ok']:
             # Frozen B goes directly into blind testing. Only run holdout once.

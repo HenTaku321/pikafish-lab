@@ -120,10 +120,11 @@ class Round:
 
 
 def scheduled(rounds, goal, split, rows, run_pair, limit=None, on_pair=None):
-    """Interleave complete pairs by index. Each arm stops independently, including on resume."""
+    """Play B first at each index. A stops on its own; a live B stop ends the round."""
     if split == 'holdout' and (len(rounds) != 1 or rounds[0].policy.group != 'B'
                                or not goal.report(rounds[0].root)[0]):
         raise ValueError('Holdout locked')
+    rounds = sorted(rounds, key=lambda arm: arm.policy.group != 'B')
     stops = set()
     for arm in rounds:
         folder = arm.root / split
@@ -143,7 +144,11 @@ def scheduled(rounds, goal, split, rows, run_pair, limit=None, on_pair=None):
             counts[pair['trial']['result']] += 1
             if not arm.replay:
                 arm.account(pair)
-        arm.update(goal)
+        status = arm.update(goal)
+        if split == 'main' and not arm.replay and status['stop']:
+            stops.add(arm)
+    if any(arm.policy.group == 'B' for arm in stops):
+        return
     for i, row in enumerate(rows, 1):
         if limit and i > limit:
             break
@@ -152,9 +157,6 @@ def scheduled(rounds, goal, split, rows, run_pair, limit=None, on_pair=None):
                 continue
             path = arm.root / split / f'{i:03}.json'
             if path.exists() != arm.replay:
-                continue
-            if split == 'main' and goal.stop_reason(arm.counts['main']):
-                stops.add(arm)
                 continue
             pair = run_pair(arm, split, i, row)
             arm.account(pair)
@@ -166,11 +168,35 @@ def scheduled(rounds, goal, split, rows, run_pair, limit=None, on_pair=None):
             status = arm.update(goal)
             if on_pair:
                 on_pair(status)
-            if status['stop']:
+            if split == 'main' and status['stop']:
                 print('STOP', arm.policy.group, status['stop'], flush=True)
                 stops.add(arm)
+                if arm.policy.group == 'B' and not arm.replay:
+                    return
         if len(stops) == len(rounds):
             break
+
+
+def open_holdout(arm):
+    """Reserve the single blind set before loading it, under the serial arena service."""
+    owner = {'version': arm.version}
+    reservation = arm.base / 'holdout-lock.json'
+    manifest = arm.root / 'blind.json'
+    if not reservation.is_file():
+        if arm.replay or any((arm.base / 'arena' / 'B').glob('*/blind.json')):
+            raise ValueError('Missing holdout reservation')
+        freeze(reservation, owner)
+    if json.loads(reservation.read_text()) != owner:
+        raise ValueError('Holdout reserved for a different frozen version')
+    if arm.replay and not manifest.is_file():
+        raise ValueError('No frozen holdout to replay')
+    data = kit.BLIND.read_bytes()
+    record = {'sha256': hashlib.sha256(data).hexdigest()}
+    if not arm.replay:
+        freeze(manifest, record)
+    if json.loads(manifest.read_text()) != record:
+        raise ValueError('Frozen blind manifest changed')
+    return data
 
 
 def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None):
@@ -193,10 +219,7 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
     if len(expected) != len(main) or set(first) != set(range(1, len(main)+1)):
         raise ValueError('Incomplete fixed openings')
     with ExitStack() as stack:
-        ask = stack.enter_context(kit.referee())
-        cache = Cache(STATE / 'search.sqlite3', replay)
-        stack.callback(cache.close)
-        reference = trial = None
+        ask = cache = reference = trial = None
         current = None
 
         def reference_search(hist, width):
@@ -219,6 +242,16 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
             return trial
 
         def run_pair(arm, split, index, row):
+            nonlocal ask, cache
+            if ask is None:
+                ask = stack.enter_context(kit.referee())
+                cache = Cache(STATE / 'search.sqlite3', replay)
+                stack.callback(cache.close)
+                if not replay and model is not None:
+                    # Check real weights before the first new pair, even on a warm cache.
+                    b = next(a for a in arms if a.policy.group == 'B')
+                    trace_pick(uci.search(configure(b), [], 4), b.policy)
+                    print('Native policy verified', digest(model), flush=True)
             primary = split == 'main'
             side, prefix, game = kit.opening(row, ask, expected[index-1] if primary else None)
             pair = dict(version=arm.version, split=split, index=index, id=row['id'], side=side, prefix=prefix)
@@ -261,11 +294,6 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
                       len(result['hist']), result['policy'], flush=True)
             return pair
 
-        if not replay and model is not None:
-            # Exercise real weights before spending time on baseline play, even on a warm cache.
-            arm = next(a for a in arms if a.policy.group == 'B')
-            trace_pick(uci.search(configure(arm), [], 4), arm.policy)
-            print('Native policy verified', digest(model), flush=True)
         scheduled(arms, goal, 'main', main, run_pair, limit, on_pair)
         for arm in arms:
             if arm.policy.group != 'B' or not goal.report(arm.root)[0]:
@@ -273,8 +301,7 @@ def matches(binary, policies, model=None, replay=False, limit=None, on_pair=None
             if limit is not None:
                 continue
             # Never open the blind manifest for a control, partial or failing run.
-            data = kit.BLIND.read_bytes()
-            freeze(arm.root / 'blind.json', {'sha256': hashlib.sha256(data).hexdigest()})
+            data = open_holdout(arm)
             blind = kit.records(data, goal.SIZES['holdout'])
             if {r['id'] for r in main} & {r['id'] for r in blind}:
                 raise ValueError('Overlapping match manifests')

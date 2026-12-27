@@ -29,6 +29,20 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(report['stop'], 'loss')
         self.assertEqual(events, [('pair', 1), ('export', 10), ('pair', 2)])
 
+    def test_candidate_stop_does_not_schedule_more_control_matches_or_export(self):
+        policies = [Policy('B'), Policy('A')]
+        for reason, games in [('loss', 2), ('unresolved', 2), ('draw limit', 11)]:
+            with self.subTest(reason=reason):
+                b = outcome('B', games, stop=reason)
+                a = outcome('A', games - 1)
+                with (patch.object(mod.arena, 'matches', side_effect=[[b, a]]) as matches,
+                      patch.object(mod.collect, 'collect') as export,
+                      patch.object(mod, 'corpus', return_value=(1000, True)) as corpus):
+                    self.assertIs(mod.experiment(None, None, policies, True, lambda *a, **k: None), b)
+                matches.assert_called_once_with(None, policies, None, limit=1)
+                corpus.assert_not_called()
+                export.assert_not_called()
+
     def test_no_tuning_on_blind_and_no_fallback(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,10 +1,12 @@
 from collections import Counter
+from functools import partial
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from lab import fixtures
+from lab import arena, fixtures
 from lab.arena import Cache, Round, scheduled
 from lab.match import Policy, play, select, trace_pick, trial_move
 
@@ -197,7 +199,7 @@ class ArenaTests(unittest.TestCase):
 
         scheduled(arms(), Goal, 'main', rows, pair, 2)
         scheduled(arms(), Goal, 'main', rows, pair)
-        expected = [('A', 1)] + [('B', j) for j in range(1, 12)]
+        expected = [('B', 1), ('A', 1)] + [('B', j) for j in range(2, 12)]
         self.assertEqual(calls, expected)
         calls.clear()
         scheduled(arms(), Goal, 'main', rows, pair)
@@ -218,3 +220,101 @@ class ArenaTests(unittest.TestCase):
         (arms()[0].root / 'main/003.json').write_text(json.dumps({}))
         with self.assertRaisesRegex(ValueError, 'Non-contiguous'):
             scheduled(arms(), Goal, 'main', rows, pair)
+
+    def test_candidate_stop_ends_paired_round_including_on_resume(self):
+        rows = [{'id': str(i)} for i in range(1, 14)]
+        for result, stop_at in [('L', 2), ('U', 2), ('D', 11)]:
+            with self.subTest(result=result):
+                calls = []
+
+                def arms(groups='AB', replay=False):
+                    return [Round(Policy(g), {'case': result}, self.model, replay, self.root)
+                            for g in groups]
+
+                def pair(arm, split, i, row):
+                    g = arm.policy.group
+                    calls.append((g, i))
+                    trial = dict(result=result if g == 'B' and (result == 'D' or i == stop_at) else 'W',
+                                 policy={'inferences': int(g == 'B')}, quiet_alt=0, turns=1, ms=11)
+                    return dict(trial=trial, old=trial, version=arm.version, index=i, split=split, id=row['id'])
+
+                scheduled(arms(), Goal, 'main', rows, pair, limit=stop_at - 1)
+                scheduled(arms(), Goal, 'main', rows, pair)
+                expected = [(g, i) for i in range(1, stop_at) for g in 'BA'] + [('B', stop_at)]
+                self.assertEqual(calls, expected)
+                a, b = arms()
+                self.assertFalse((a.root / f'main/{stop_at:03}.json').exists())
+                self.assertTrue((b.root / f'main/{stop_at:03}.json').is_file())
+
+                # Simulate a stale status after the decisive pair has already been committed.
+                (b.root / 'status.json').write_text('{"stop": null}')
+                calls.clear()
+                scheduled([a, b], Goal, 'main', rows, pair)
+                self.assertFalse(calls)
+                self.assertEqual(json.loads((b.root / 'status.json').read_text())['stop'], 'stopped')
+
+                scheduled(arms('B', replay=True), Goal, 'main', rows, pair)
+                self.assertEqual(calls, [item for item in expected if item[0] == 'B'])
+                calls.clear()
+                scheduled(arms(replay=True), Goal, 'main', rows, pair)
+                self.assertEqual(calls, expected)
+
+    def test_stopped_resume_does_not_start_match_workers(self):
+        class KitGoal(Goal):
+            SIZES = {'main': 1}
+
+        inputs = {'adapter': {'legacy': 'test'}}
+        b = Round(Policy('B'), inputs, self.model, base=self.root)
+        (b.root / 'main').mkdir()
+        trial = dict(result='U', policy={'inferences': 1}, quiet_alt=0, turns=1, ms=11)
+        (b.root / 'main/001.json').write_text(json.dumps(dict(
+            id='game', version=b.version, index=1, split='main', trial=trial)))
+        (b.root / 'status.json').write_text('{"stop": null}')
+        playing = self.root / 'playing.json'
+        playing.write_text('{"group": "A", "index": 1}')
+        (self.root / 'manifest.json').write_text('{"games": [{"id": "game", "winner_side": "red"}]}')
+        (self.root / 'games.rank0.iccs').write_text('b0c2\n')
+        (self.root / 'precise-candidates.jsonl').write_text('{"g": 1, "r": 7}\n')
+        with (patch.object(arena, 'STATE', self.root),
+              patch.object(arena, 'Round', partial(Round, base=self.root)),
+              patch.object(arena, 'checked_model', return_value=self.model),
+              patch.object(arena, 'provenance', return_value=inputs),
+              patch.object(fixtures, 'verify_kit', return_value=(KitGoal, {})),
+              patch.object(fixtures, 'MAIN', self.root),
+              patch.object(fixtures, 'BLIND', self.root / 'blind-must-not-open.json'),
+              patch.object(fixtures, 'referee', side_effect=AssertionError('Referee started')),
+              patch.object(arena, 'Cache', side_effect=AssertionError('Search cache opened')),
+              patch.object(arena.uci, 'Engine', side_effect=AssertionError('Engine started'))):
+            control, candidate = arena.matches(None, [Policy('A'), b.policy])
+        self.assertEqual(candidate['stop'], 'stopped')
+        self.assertEqual(candidate['counts']['main'], {'U': 1})
+        self.assertFalse(control['counts']['main'])
+        self.assertEqual(json.loads(playing.read_text()), {'playing': False})
+
+    def test_blind_reservation_pins_one_version_before_manifest_read(self):
+        first = Round(Policy('B'), {}, self.model, base=self.root)
+        replay = Round(first.policy, {}, self.model, replay=True, base=self.root)
+        other = Round(Policy('B', seed=2), {}, self.model, base=self.root)
+        lock = self.root / 'holdout-lock.json'
+        source = self.root / 'synthetic-blind.json'
+        with patch.object(fixtures, 'BLIND', source):
+            with self.assertRaisesRegex(ValueError, 'Missing holdout reservation'):
+                arena.open_holdout(replay)
+            self.assertFalse(lock.exists())
+            # A failed manifest read must not let a different version take over.
+            with self.assertRaises(FileNotFoundError):
+                arena.open_holdout(first)
+            self.assertEqual(json.loads(lock.read_text()), {'version': first.version})
+            with self.assertRaisesRegex(ValueError, 'different frozen version'):
+                arena.open_holdout(other)
+            with self.assertRaisesRegex(ValueError, 'No frozen holdout'):
+                arena.open_holdout(replay)
+            source.write_bytes(b'synthetic data')
+            self.assertEqual(arena.open_holdout(first), b'synthetic data')
+            self.assertEqual(arena.open_holdout(replay), b'synthetic data')
+            source.write_bytes(b'changed data')
+            with self.assertRaisesRegex(ValueError, 'Frozen blind manifest changed'):
+                arena.open_holdout(replay)
+            lock.unlink()
+            with self.assertRaisesRegex(ValueError, 'Missing holdout reservation'):
+                arena.open_holdout(other)
