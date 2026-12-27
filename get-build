@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Verify provenance before installing an Actions binary. Never compile locally.
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+umask 077
+repo=HenTaku321/pikafish-lab
+sha=$(git rev-parse HEAD)
+run=${1:?usage: ./get-build RUN_ID}
+[[ $run =~ ^[0-9]+$ ]]
+[[ $(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha) == "$sha" ]]
+[[ $(gh api "repos/$repo/actions/runs/$run" --jq '[.head_sha,.head_branch,.conclusion,.event,.path] | join(" ")') == "$sha main success workflow_dispatch .github/workflows/linux.yml" ]]
+dest=$(realpath -m ../output/pikafish-lab/builds)
+mkdir -p "$dest"
+if [[ ! -d "$dest/$sha" ]]; then
+  tmp=$(mktemp -d "$dest/incoming.XXXXXXXX")
+  gh run download "$run" --repo "$repo" --name "pikafish-lab-linux-avx2-$sha" --dir "$tmp"
+  (cd "$tmp"; test "$(cat HEAD)" = "$sha"; sha256sum --strict --check SHA256SUMS)
+  chmod 700 "$tmp/pikafish-lab"
+  printf '%s\n' "$run" >"$tmp/RUN"
+  mv -T "$tmp" "$dest/$sha"
+fi
+(cd "$dest/$sha"; test "$(cat HEAD)" = "$sha"; sha256sum --strict --check SHA256SUMS)
+echo "Verified $dest/$sha/pikafish-lab"
