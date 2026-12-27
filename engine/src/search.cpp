@@ -58,6 +58,7 @@ namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
+constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
 
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
@@ -192,6 +193,7 @@ void Search::Worker::start_searching() {
     accumulatorStack.reset();
     rootPos.use_lab_natural_clock(int(options["LabNaturalClock"]) != 0);
     rootPos.use_lab_tension(int(options["LabTension"]) != 0);
+    labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
 
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
@@ -266,6 +268,9 @@ void Search::Worker::start_searching() {
               << " count=" << rootPos.lab_natural_count(rootPos.side_to_move())
               << " other=" << rootPos.lab_natural_count(~rootPos.side_to_move()) << sync_endl;
     sync_cout << "info string lab-tension enabled=" << int(rootPos.uses_lab_tension()) << sync_endl;
+    sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
+              << " searched=" << bestThread->labQuietChecks.searched
+              << " cutoffs=" << bestThread->labQuietChecks.cutoffs << sync_endl;
     auto bestmove = UCIEngine::move(chosen[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
@@ -767,7 +772,7 @@ Value Search::Worker::search(
 
     // Dive into quiescence search when the depth reaches zero
     if (depth <= 0)
-        return qsearch<PvNode ? PV : NonPV>(pos, ss, alpha, beta);
+        return qsearch<PvNode ? PV : NonPV>(pos, ss, alpha, beta, labQuietChecks.enabled);
 
     // Limit the depth if extensions made it too large
     depth = std::min(depth, MAX_PLY - 1);
@@ -1703,7 +1708,7 @@ moves_loop:  // When in check, search starts here
 // See https://www.chessprogramming.org/Horizon_Effect
 // and https://www.chessprogramming.org/Quiescence_Search
 template<NodeType nodeType>
-Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta) {
+Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool horizon) {
 
     static_assert(nodeType != Root);
     constexpr bool PvNode = nodeType == PV;
@@ -1730,6 +1735,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     bestMove    = Move::none();
     ss->inCheck = bool(pos.checkers());
     moveCount   = 0;
+    const bool tryQuietChecks = horizon && !ss->inCheck;
 
     // Used to send selDepth info to GUI (selDepth counts from 1, ply from 0)
     if (PvNode && selDepth < ss->ply + 1)
@@ -1762,7 +1768,9 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
 
     // Step 3. Transposition table lookup
-    posKey                         = pos.search_key();
+    // Capture-only and checking qsearch have different available moves. Keep
+    // their bounds separate, including between this node and its descendants.
+    posKey                         = pos.search_key() ^ (tryQuietChecks ? LAB_QCHECK_KEY : 0);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -1828,11 +1836,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
     Square prevSq = ((ss - 1)->currentMove).is_ok() ? ((ss - 1)->currentMove).to_sq() : SQ_NONE;
 
-    // Initialize a MovePicker object for the current position, and prepare
-    // to search the moves. We presently use two stages of move generator in
-    // quiescence search: captures, or evasions only when in check.
+    // Only the first qsearch node reached from a regular horizon may add quiet
+    // checks. Internal qsearch calls, ProbCut and razoring keep the old budget.
     MovePicker mp(pos, ttData.move, DEPTH_QS, &mainHistory, &lowPlyHistory, &captureHistory,
-                  contHist, &sharedHistory, ss->ply);
+                  contHist, &sharedHistory, ss->ply, tryQuietChecks);
 
     // Step 5. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -1845,6 +1852,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
         givesCheck = pos.gives_check(move);
         capture    = pos.capture(move);
+        const bool quietCheck = tryQuietChecks && !capture && givesCheck;
 
         moveCount++;
 
@@ -1875,8 +1883,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
                 }
             }
 
-            // Skip non-captures
-            if (!capture)
+            // Skip non-captures outside the single quiet-check horizon stage.
+            if (!capture && !quietCheck)
                 continue;
 
             // Do not search moves with bad enough SEE values
@@ -1885,6 +1893,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         }
 
         // Step 7. Make and search the move
+        labQuietChecks.searched += quietCheck;
         do_move(pos, move, st, givesCheck, capture, ss);
 
         value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
@@ -1908,7 +1917,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
                 if (value < beta)  // Update alpha here!
                     alpha = value;
                 else
+                {
+                    labQuietChecks.cutoffs += quietCheck;
                     break;  // Fail high
+                }
             }
         }
     }

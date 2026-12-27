@@ -53,7 +53,9 @@ enum Stages {
     // generate qsearch moves
     QSEARCH_TT,
     QCAPTURE_INIT,
-    QCAPTURE
+    QCAPTURE,
+    QQUIET_CHECK_INIT,
+    QQUIET_CHECK
 };
 
 #ifdef USE_AVX512
@@ -158,7 +160,8 @@ MovePicker::MovePicker(const Position&              p,
                        const CapturePieceToHistory* cph,
                        const PieceToHistory**       ch,
                        const SharedHistories*       sh,
-                       int                          pl) :
+                       int                          pl,
+                       bool                         qsChecks) :
     pos(p),
     mainHistory(mh),
     lowPlyHistory(lph),
@@ -167,7 +170,10 @@ MovePicker::MovePicker(const Position&              p,
     sharedHistory(sh),
     ttMove(ttm),
     depth(d),
-    ply(pl) {
+    ply(pl),
+    qsearchQuietChecks(qsChecks) {
+
+    assert(!qsChecks || (depth == DEPTH_QS && !pos.checkers()));
 
     if (pos.checkers())
         stage = EVASION_TT + !(ttm && pos.pseudo_legal(ttm));
@@ -381,8 +387,27 @@ top:
     }
 
     case EVASION :
-    case QCAPTURE :
         return select([]() { return true; });
+
+    case QCAPTURE :
+        if (Move move = select([]() { return true; }); move || !qsearchQuietChecks)
+            return move;
+        ++stage;
+        [[fallthrough]];
+
+    case QQUIET_CHECK_INIT : {
+        // Only generate quiet moves when the captures did not already cut off.
+        // The search will test legality, just as for the ordinary capture stage.
+        cur = endCur = moves;
+        for (Move m : MoveList<QUIETS>(pos))
+            if (m != ttMove && pos.gives_check(m))
+                *endCur++ = m;
+        ++stage;
+        [[fallthrough]];
+    }
+
+    case QQUIET_CHECK :
+        return cur == endCur ? Move::none() : Move(*cur++);
 
     case PROBCUT :
         return select([&]() { return pos.see_ge(*cur, threshold); });

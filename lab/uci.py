@@ -10,6 +10,7 @@ ROOT_LMR_FIELDS = {'reduced', 'low', 'near', 'maxcut', 'nodes'}
 ROOT_RECHECK_FIELDS = {'enabled', 'first', 'second', 'raised', 'nodes'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
+QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
 class Engine:
@@ -93,7 +94,7 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     trace = None
-    root_depth = root_lmr = root_recheck = natural_clock = tension = None
+    root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = None
     best = None
     for line in lines:
         if line.startswith('info string lab '):
@@ -113,6 +114,9 @@ def parse_search(lines, depth, multi):
             continue
         if line.startswith('info string lab-tension '):
             tension = _integer_trace(line, tension, TENSION_FIELDS, 'tension')
+            continue
+        if line.startswith('info string lab-quiet-checks '):
+            quiet_checks = _integer_trace(line, quiet_checks, QUIET_CHECKS_FIELDS, 'quiet checks')
             continue
         if line.startswith('bestmove '):
             best = line.split()[1]
@@ -149,6 +153,8 @@ def parse_search(lines, depth, multi):
         result['natural_clock'] = natural_clock
     if tension is not None:
         result['tension'] = tension
+    if quiet_checks is not None:
+        result['quiet_checks'] = quiet_checks
     return result
 
 
@@ -207,6 +213,16 @@ def check_tension(line, enabled):
     if (not isinstance(record, dict) or record.keys() != TENSION_FIELDS
             or type(record['enabled']) is not int or record['enabled'] != enabled):
         raise ValueError('Missing or inconsistent tension trace')
+
+
+def check_quiet_checks(line, enabled):
+    record = line.get('quiet_checks')
+    if (not isinstance(record, dict) or record.keys() != QUIET_CHECKS_FIELDS
+            or any(type(v) is not int for v in record.values()) or record['enabled'] != enabled
+            or not 0 <= record['cutoffs'] <= record['searched'] <= max(v['n'] for v in line['pv'])
+            or (not enabled and record['searched'])):
+        raise ValueError('Missing or inconsistent quiet checks trace')
+    return record
 
 
 def search(engine, history, depth, multi=2):

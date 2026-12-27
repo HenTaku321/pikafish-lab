@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
 import numpy as np
-from .uci import (Engine, ICCS, check_natural_clock, check_root_depth, check_root_lmr, check_root_recheck,
-                  check_tension, parse_search, search)
+from .uci import (Engine, ICCS, check_natural_clock, check_quiet_checks, check_root_depth,
+                  check_root_lmr, check_root_recheck, check_tension, parse_search, search)
 from . import model
 
 
@@ -107,6 +107,43 @@ def check_root_verification(engine):
     assert stable(at_depth(0, 0)) == stable(off)
 
 
+def check_horizon_checks(engine):
+    # Advancing the flank pawn permits a non-capturing back-rank mate by
+    # either rook. Capture-only qsearch misses it at depth 1, not at depth 2.
+    board = '4k4/9/9/4p4/9/9/8P/9/r1r6/4K4'
+    engine.configure(LabPolicyWeight=0, LabFullRootDepth=1, MultiPV=1)
+
+    def probe(fen, move, enabled, depth, halfmoves=0):
+        engine.configure(LabQuietChecks=enabled)
+        engine.send('ucinewgame')
+        engine.send(f'position fen {fen} - - {halfmoves} 55')
+        engine.send(f'go depth {depth} searchmoves {move}')
+        line = parse_search(engine.until('bestmove'), depth, 1)
+        check_root_depth(line, 1)
+        check_quiet_checks(line, enabled)
+        return line['pv'][0], line['quiet_checks']
+
+    for side, move, replies in [('w', 'i3i4', {'a1a0', 'c1c0'}),
+                                ('b', 'i6i5', {'a8a9', 'c8c9'})]:
+        fen = f'{board} {side}'
+        off, _ = probe(fen, move, 0, 1)
+        assert off['cp'] < 0, off
+        deeper, _ = probe(fen, move, 0, 2)
+        on, trace = probe(fen, move, 1, 1)
+        assert trace['searched'] > 0 and on['mate'] == deeper['mate'] == -1, (on, deeper, trace)
+        assert on['pv'][:1] == [move] and on['pv'][1] in replies, on
+        again, _ = probe(fen, move, 0, 1)
+        assert {k: v for k, v in off.items() if k != 't'} == {k: v for k, v in again.items() if k != 't'}
+
+        engine.configure(LabNaturalClock=1)
+        last, _ = probe(fen, move, 1, 1, halfmoves=98)
+        assert last['mate'] == -1, last  # Mate retains precedence at the draw boundary.
+        engine.configure(LabNaturalClock=0)
+        board = '/'.join(reversed(board.swapcase().split('/')))
+
+    engine.configure(LabQuietChecks=0, LabFullRootDepth=0)
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -123,6 +160,7 @@ def check(binary, net):
         assert ICCS.fullmatch(move) and move in masks[0]
         check_clock(engine)
         check_material_tension(engine)
+        check_horizon_checks(engine)
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / 'synthetic.lab'
             weights = model.init(166)
@@ -185,7 +223,8 @@ def check(binary, net):
                 assert 'ERROR LabPolicyFile' in str(error)
             else:
                 raise AssertionError('Bad weights accepted')
-        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, tension and root recheck OK')
+        print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
+              'tension, root recheck and horizon checks OK')
 
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 import unittest
-from lab.uci import (check_natural_clock, check_root_depth, check_root_lmr, check_root_recheck,
-                     check_tension, parse_search)
+from lab.uci import (check_natural_clock, check_quiet_checks, check_root_depth, check_root_lmr,
+                     check_root_recheck, check_tension, parse_search)
 
 
 class UciTests(unittest.TestCase):
@@ -93,3 +93,17 @@ class UciTests(unittest.TestCase):
                     [record.replace('1', '2')], [record.replace('1', 'x')]]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'tension trace'):
                 check_tension(parse_search([pv, *bad, best], 17, 1), 1)
+
+    def test_quiet_checks_trace(self):
+        pv = 'info depth 17 multipv 1 score cp 0 nodes 800 pv h0g2'
+        best = 'bestmove h0g2'
+        record = 'info string lab-quiet-checks enabled=1 searched=801 cutoffs=12'
+        good = record.replace('searched=801', 'searched=123')
+        self.assertEqual(check_quiet_checks(parse_search([pv, good, best], 17, 1), 1),
+                         dict(enabled=1, searched=123, cutoffs=12))
+        for bad, enabled in [([], 1), ([record], 1), ([good, good], 1),
+                             ([good.replace('cutoffs=12', 'cutoffs=-1')], 1),
+                             ([good.replace('cutoffs=12', 'cutoffs=124')], 1),
+                             ([good.replace('enabled=1', 'enabled=0')], 0)]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'quiet checks trace'):
+                check_quiet_checks(parse_search([pv, *bad, best], 17, 1), enabled)
