@@ -31,7 +31,7 @@ PINNED = {
 }
 
 
-def verify_kit():
+def verify_kit(*, rules_only=False):
     model = MOBILE / 'lib/src/model/xiangqi'
     paths = [MAIN / 'inputs.sha256', KIT / 'goal.py', KIT / 'engine.py', KIT / 'rules.dart', LIB,
              model / 'online/xiangqi_com_protocol.dart', model / 'xiangqi_move.dart']
@@ -41,6 +41,9 @@ def verify_kit():
     # Only read names from the pinned list. build() has already checked the network.
     for row in (MAIN / 'inputs.sha256').read_text().splitlines():
         expected, name = row.split(maxsplit=1)
+        if rules_only and not name.startswith('../../lib/'):
+            # The opponent library and network are pinned separately. No competition games.
+            continue
         path = MAIN / name
         actual = NET_SHA if path == NET else PINNED[LIB.name] if path == LIB else digest(path)
         if actual != expected:

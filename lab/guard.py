@@ -19,6 +19,7 @@ def verify():
             int((cg / 'memory.swap.max').read_text()) != 0):
         raise SystemExit('Resource controls not active')
     print('CPU <= 1 core; memory high/max 1/1.5 GiB; no swap; nice', os.nice(0))
+    return cg
 
 
 def available():
@@ -42,7 +43,7 @@ def main(args):
         print('Available MiB:', available() >> 20, 'disk GiB:', shutil.disk_usage(root).free >> 30)
         return 0
     command = [sys.executable, '-Bu', '-m', 'lab.' + args[0], *args[1:]]
-    wait = False
+    waiting_since = None
     child = None
     try:
         while True:
@@ -54,17 +55,22 @@ def main(args):
                 return 75
             if child is not None and child.poll() is not None:
                 return child.returncode
-            if available() < (3 if wait else 2) * GIB:
+            if available() < (3 if waiting_since is not None else 2) * GIB:
                 if child is not None:
                     stop(child)
                     child = None
-                if not wait:
+                if waiting_since is None:
                     print('Memory pressure: stopped workers; waiting for 3 GiB available')
-                wait = True
+                    waiting_since = time.monotonic_ns()
             elif child is None:
-                wait = False
-                child = subprocess.Popen(command, start_new_session=True)
-            time.sleep(5 if wait else 2)
+                # Only time the guard's own wait, not arbitrary downtime between manual runs.
+                env = None
+                if args[0] == 'paired_pilot':
+                    delay = 0 if waiting_since is None else (time.monotonic_ns() - waiting_since) // 1_000_000
+                    env = dict(os.environ, LAB_GUARD_WAIT_MS=str(delay))
+                waiting_since = None
+                child = subprocess.Popen(command, start_new_session=True, env=env)
+            time.sleep(5 if waiting_since is not None else 2)
     finally:
         if child is not None:
             stop(child)

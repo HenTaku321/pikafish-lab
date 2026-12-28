@@ -33,5 +33,13 @@ if (state / 'screen.json').is_file():
                 data = {k: dict(v['counts'], extra_wins=v['extra_wins'], passed=v['passed'])
                         for k, v in data.items()}
             print(key, data)
+pilot = state / 'diagnostics/paired-pilot-v1'
+if (pilot / 'summary.json').is_file():
+    result = json.loads((pilot / 'summary.json').read_text())
+    print('Paired pilot v1:', dict(pairs=len(result['pairs']), verified=(pilot / 'verified.json').is_file(),
+          **{k: result[k] for k in ('checked', 'differences', 'potential_wins', 'reverse_risks',
+                                     'win_draw', 'unresolved_pairs', 'violations', 'next_step')}))
+elif (pilot / 'running.json').is_file():
+    print('Paired pilot v1 checkpoint:', json.loads((pilot / 'running.json').read_text()))
 if (state / 'STOP').exists():
     print('STOP')

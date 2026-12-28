@@ -150,16 +150,29 @@ def select(line, info, picked):
     return top, 'guard' if picked else 'pv1'
 
 
-def trial_move(history, search, ask, policy, stats):
+def trial_line(history, search, ask, policy, width):
+    line = search(history, width)
+    check_line(line, DEPTH, width)
+    picked = trace_pick(line, policy)
+    info = ask(history=history, pv=line['pv'], depth=DEPTH, multiPv=width,
+               avoidRepetition=True, forcePv1=True, preferAdjudicatedDraw=True)
+    return line, info, picked
+
+
+def free_pair(line, info):
+    """Both policy outcomes must survive the ordinary referee selector unchanged."""
+    return (len(line['pv']) == 2 and line['trace']['eligible'] == '1'
+            and not info['adjudicatedDrawMoves'] and not info['adjudicatedDraw']
+            and select(line, info, False) == (line['pv'][0]['pv'][0], 'pv1')
+            and select(line, info, True) == (line['pv'][1]['pv'][0], 'near_equal'))
+
+
+def trial_move(history, search, ask, policy, stats, *, force_pv=None):
     def analyze(width):
-        line = search(history, width)
-        check_line(line, DEPTH, width)
-        picked = trace_pick(line, policy)
+        line, info, picked = trial_line(history, search, ask, policy, width)
         stats['nodes'] += max(v['n'] for v in line['pv'])
         stats['restored'] += line['practical']['restored']
         stats['ms'] += max(v['t'] for v in line['pv'])
-        info = ask(history=history, pv=line['pv'], depth=DEPTH, multiPv=width,
-                   avoidRepetition=True, forcePv1=True, preferAdjudicatedDraw=True)
         return line, info, picked
 
     line, info, picked = analyze(2)
@@ -169,6 +182,12 @@ def trial_move(history, search, ask, policy, stats):
         stats['eligible'] += int(line['trace']['eligible'])
         stats['picked'] += picked
         stats['biased'] += int(line['trace']['bias']) != 0
+    if force_pv is not None:
+        if (policy.group != 'B' or type(force_pv) is not int or force_pv not in (1, 2)
+                or not free_pair(line, info)):
+            raise ValueError('Invalid paired intervention')
+        # Preserve the actual inference/pick, but never credit an intervention as style.
+        return line['pv'][force_pv - 1]['pv'][0], f'paired_pv{force_pv}', line
     choice = select(line, info, picked)
     if choice is None:
         count = info['legalCount']
@@ -187,7 +206,9 @@ def trial_move(history, search, ask, policy, stats):
     return move, mode, line
 
 
-def play(game, prefix, side, fixed, search, ask, goal, policy=None, tick=None):
+def play(game, prefix, side, fixed, search, ask, goal, policy=None, tick=None, *, first_pv=None):
+    if first_pv is not None and (game or policy is None or policy.group != 'B'):
+        raise ValueError('Paired interventions require independent B continuations')
     history = prefix.copy()
     stats = Counter()
     decisions = []
@@ -227,7 +248,8 @@ def play(game, prefix, side, fixed, search, ask, goal, policy=None, tick=None):
         if tick and stats['turns'] % 10 == 0:
             tick(ply)
         if trial:
-            move, mode, line = trial_move(history, search, ask, policy, stats)
+            move, mode, line = trial_move(history, search, ask, policy, stats,
+                                          force_pv=first_pv if not stats['turns'] else None)
             if mode != 'pv1':
                 decisions.append([ply, mode, line['pv'][0]['pv'][0], move])
         else:
