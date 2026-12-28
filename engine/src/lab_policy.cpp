@@ -79,6 +79,27 @@ bool safe_second(Position& pos, Move m) {
     return ok;
 }
 
+// RootMove objects carry their old scores through the final stable_sort.
+// Look up the *same move*, not the old line at index 1. A new entrant, a
+// missing score or a mate is not a second ordinary near-equality observation.
+int prior_gap(const Position& pos, const Search::RootMoves& lines) {
+    if (!lines[1].previousScoreExact)
+        return -1;
+    int exact = 0;
+    Value best = -VALUE_INFINITE;
+    for (const auto& rm : lines)
+        if (rm.previousScoreExact)
+        {
+            if (!is_valid(rm.previousScore) || is_decisive(rm.previousScore))
+                return -1;
+            ++exact;
+            best = std::max(best, rm.previousScore);
+        }
+    if (exact != 2)
+        return -1;
+    return UCIEngine::to_cp(best, pos) - UCIEngine::to_cp(lines[1].previousScore, pos);
+}
+
 // Only inspect our own completed PVs. No opponent engine or game source is consulted.
 struct Features {
     int x = -1, y = -1;  // replies/safe replies (1), own majors/invaders (2)
@@ -213,10 +234,21 @@ int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts
     // Still infer both logits in sparse endings. Avoid spending style choices
     // on shuffling when the board has at most two rooks, cannons or knights.
     const int majors = major_count(pos);
-    const bool eligible = majors > 2 && two && !pos.checkers() && top >= 0
-                       && top <= int(opts["LabMaxTopCp"])
-                       && gap >= 0 && gap <= int(opts["LabNearEqualCp"])
-                       && safe_second(pos, lines[1].pv[0]);
+    const int limit = opts["LabNearEqualCp"];
+    bool eligible = majors > 2 && two && !pos.checkers() && top >= 0
+                 && top <= int(opts["LabMaxTopCp"]) && gap >= 0 && gap <= limit
+                 && safe_second(pos, lines[1].pv[0]);
+    if (int(opts["LabFocus"]) & 64)
+    {
+        // A veto only: do not change search, logits, the seeded draw or the
+        // final score window. Widening and sparse play keep the old behavior.
+        const bool test = eligible && majors > 4 && int(opts["MultiPV"]) == 2;
+        const int prior = test ? prior_gap(pos, lines) : -1;
+        const bool blocked = test && (prior < 0 || prior > limit);
+        sync_cout << "info string lab-agreement base=" << int(eligible) << " limit=" << limit
+                  << " prior=" << prior << " blocked=" << int(blocked) << sync_endl;
+        eligible &= !blocked;
+    }
     const int mode = opts["LabPractical"];
     Features first, second;
     if (eligible && (mode == 1 || mode == 2))

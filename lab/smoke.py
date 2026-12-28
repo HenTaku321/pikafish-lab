@@ -219,6 +219,41 @@ def check_rival(engine):
     assert stable(baseline) == stable(probe(0))
 
 
+def check_agreement(engine):
+    from .uci import check_plan
+    from .match import trace_pick
+    from .screen import BASE
+
+    def run(hist, depth, width, mask):
+        engine.configure(LabFocus=mask, **BASE.options())
+        result = search(engine, hist, depth, width)
+        check_plan(result, 48, mask)
+        trace_pick(result, BASE)
+        for pv in result['pv']:
+            pv.pop('t')
+        return result
+
+    seen = set()
+    for hist in ([], ['b2e2'], ['h0g2', 'h9g7'], ['e3e4', 'e6e5']):
+        for depth, width in [(i, 2) for i in range(4, 13)] + [(17, 2), (8, 4)]:
+            old = run(hist, depth, width, 0)
+            on = run(hist, depth, width, 64)
+            data = on.pop('agreement')
+            on.pop('previous')
+            on['plan']['focus'] = 0
+            assert data['base'] == int(old['trace']['eligible']) and data['limit'] == 6
+            if data['base'] and width == 2:
+                seen.add(data['blocked'])
+            if data['blocked']:
+                assert width == 2 and on['best'] == on['pv'][0]['pv'][0]
+                # The old draw alone may differ, not nodes, scores or logits.
+                old['best'] = old['pv'][0]['pv'][0]
+                old['trace'].update(eligible='0', pick='0', p2=on['trace']['p2'])
+            assert old == on, (depth, width, hist, old, on)
+    assert seen == {0, 1}, seen
+    engine.configure(LabFocus=0)
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -293,6 +328,7 @@ def check(binary, net):
             check_root_verification(engine)
             check_practical(engine)
             check_rival(engine)
+            check_agreement(engine)
             from .uci import check_plan
             for mask in (0, 1, 2, 4, 7, 8, 16, 31, 63, 0):
                 pressure = 72 if mask else 48
@@ -322,7 +358,7 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck, practical, rival ordering and horizon checks OK')
+              'tension, root recheck, practical, rival ordering, PV agreement and horizon checks OK')
 
 
 if __name__ == '__main__':

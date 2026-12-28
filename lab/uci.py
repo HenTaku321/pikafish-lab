@@ -14,6 +14,7 @@ PRACTICAL_FIELDS = {'mode', 'restored'}
 PLAN_FIELDS = {'pressure', 'focus', 'defenses', 'order_nodes', 'progress'}
 OPPORTUNITY_FIELDS = {'ring', 'escort'}
 RIVAL_FIELDS = {'eligible', 'tested'}
+AGREEMENT_FIELDS = {'base', 'limit', 'prior', 'blocked'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -97,6 +98,8 @@ def _integer_trace(line, previous, fields, name):
 
 def parse_search(lines, depth, multi):
     rows = {}
+    previous = {}
+    agreement = None
     plan = None
     opportunity = None
     rival = None
@@ -104,6 +107,9 @@ def parse_search(lines, depth, multi):
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-agreement '):
+            agreement = _integer_trace(line, agreement, AGREEMENT_FIELDS, 'agreement')
+            continue
         if line.startswith('info string lab-rival '):
             rival = _integer_trace(line, rival, RIVAL_FIELDS, 'rival')
             continue
@@ -152,12 +158,17 @@ def parse_search(lines, depth, multi):
             continue
         def num(name, default):
             return int(words[words.index(name) + 1]) if name in words else default
-        if num('depth', -1) != depth:
+        iteration = num('depth', -1)
+        if iteration != depth and not (multi == 2 and iteration == depth-1):
             continue
         i = num('multipv', 1)
         pos = words.index('score') + 1
         kind = words[pos]
         moves = words[words.index('pv') + 1:][:8]
+        if iteration != depth:
+            if i in (1, 2) and moves and ICCS.fullmatch(moves[0]) and kind in ('cp', 'mate'):
+                previous[i] = [moves[0], int(words[pos+1]) if kind == 'cp' else None]
+            continue
         if kind not in ('cp', 'mate') or not moves or not all(ICCS.fullmatch(m) for m in moves):
             raise ValueError('Bad UCI variation')
         rows[i] = dict(d=depth, i=i, n=num('nodes', 0), t=num('time', 0), pv=moves,
@@ -173,6 +184,9 @@ def parse_search(lines, depth, multi):
         result['opportunity'] = opportunity
     if rival is not None:
         result['rival'] = rival
+    if agreement is not None:
+        result['agreement'] = agreement
+        result['previous'] = [previous[i] for i in sorted(previous)]
     if practical is not None:
         result['practical'] = practical
     if root_depth is not None:
@@ -190,9 +204,43 @@ def parse_search(lines, depth, multi):
     return result
 
 
+def check_agreement(line):
+    """Recompute the veto from the penultimate UCI moves, not a rank flag."""
+    data, trace, pair = line.get('agreement'), line.get('trace'), line.get('previous')
+    err = 'Inconsistent agreement trace'
+    if (not isinstance(data, dict) or data.keys() != AGREEMENT_FIELDS
+            or any(type(x) is not int for x in data.values())
+            or data['base'] not in (0, 1) or not 0 <= data['limit'] <= 20
+            or not isinstance(trace, dict) or not isinstance(pair, list) or len(pair) > 2):
+        raise ValueError(err)
+    prior = -1
+    majors, rows = int(trace['majors']), line['pv']
+    if data['base']:
+        if (majors <= 2 or len(rows) < 2 or any('cp' not in v for v in rows[:2])
+                or not 0 <= rows[0]['cp'] - rows[1]['cp'] <= data['limit']):
+            raise ValueError(err)
+    test = data['base'] and majors > 4 and line['multi'] == 2
+    if test and line['dep'] > 1:
+        if (len(pair) != 2 or any(not isinstance(p, list) or len(p) != 2
+                or not isinstance(p[0], str) or not ICCS.fullmatch(p[0])
+                or p[1] is not None and type(p[1]) is not int for p in pair)
+                or pair[0][0] == pair[1][0]):
+            raise ValueError(err)
+        old = dict(pair)
+        alt = rows[1]['pv'][0]
+        if alt in old and None not in old.values():
+            prior = max(old.values()) - old[alt]
+    blocked = test and not 0 <= prior <= data['limit']
+    if (data['prior'] != prior or data['blocked'] != int(blocked)
+            or trace['eligible'] != str(int(data['base'] and not blocked))
+            or blocked and (trace['pick'] != '0' or float(trace['p2']) != 0
+                            or line['best'] != rows[0]['pv'][0])):
+        raise ValueError(err)
+
+
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 63 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 127 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -217,6 +265,10 @@ def check_plan(line, pressure, focus):
             raise ValueError('Unexpected rival iteration counts')
     elif 'rival' in line:
         raise ValueError('Inactive rival ordering')
+    if focus & 64 and line.get('trace') is not None:
+        check_agreement(line)
+    elif 'agreement' in line or 'previous' in line:
+        raise ValueError('Inactive agreement filter')
 
 
 def check_root_depth(line, full):

@@ -4,6 +4,38 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_agreement_matches_by_move_with_independent_previous_iteration(self):
+        def parse(older, prior, veto, *, width=2, majors=8, base=1, limit=6, extra=()):
+            pv = [f'info depth 16 multipv {i} score {value} pv {move}'
+                  for i, (value, move) in enumerate(older, 1)]
+            return parse_search([*pv, 'info depth 17 multipv 1 score cp 7 pv b0c2',
+                                 'info depth 17 multipv 2 score cp 5 pv h0g2',
+                                 f'info string lab-agreement base={base} limit={limit} prior={prior} blocked={veto}',
+                                 *extra,
+                                 f'info string lab policy=1 eligible={base-veto} majors={majors} pick=0 p2=0',
+                                 'info string lab-plan pressure=48 focus=64 defenses=0 order_nodes=0 progress=0',
+                                 'bestmove b0c2'], 17, width)
+        old = [('cp 10', 'b0c2'), ('cp 4', 'h0g2')]
+        new = [('cp 10', 'b0c2'), ('cp 4', 'b2e2')]
+        mate = [('mate 4', 'h0g2'), ('cp 4', 'b0c2')]
+        for line in (parse(old, 6, 0), parse(old, 6, 1, limit=2), parse(new, -1, 1),
+                     parse(mate, -1, 1), parse(old, -1, 0, width=4), parse(new, -1, 0, majors=4),
+                     parse(new, -1, 0, base=0), parse([('cp 20','h0g2'), ('cp 2','b0c2')], 0, 0)):
+            check_plan(line, 48, 64)
+        for bad in (parse(old, 6, 1), parse(old, 5, 0), parse(new, 6, 0), parse(mate, 0, 0),
+                    parse(old[:1], -1, 1), parse([old[0]]*2, -1, 1), parse(new, -1, 1, majors=4),
+                    parse(old, 6, 0, limit=1), parse(new, -1, 1, width=4)):
+            with self.assertRaisesRegex(ValueError, 'agreement'):
+                check_plan(bad, 48, 64)
+        with self.assertRaisesRegex(ValueError, 'agreement'):
+            parse(old, 6, 0, extra=['info string lab-agreement base=1 limit=6 prior=6 blocked=0'])
+        line = parse(new, -1, 1)
+        for field, value in [('eligible', '1'), ('pick', '1'), ('p2', '0.37')]:
+            with self.assertRaisesRegex(ValueError, 'agreement'):
+                check_plan(dict(line, trace=dict(line['trace'], **{field:value})), 48, 64)
+        with self.assertRaisesRegex(ValueError, 'agreement'):
+            check_plan(dict(line, plan=dict(line['plan'], focus=0)), 48, 0)
+
     def test_previous_iteration_rival_trace(self):
         data = ['info depth 17 multipv 1 score cp 7 pv b0c2',
                 'info depth 17 multipv 2 score cp 4 pv h0g2',

@@ -109,7 +109,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
 
     options.add("UCI_ShowWDL", Option(false));
     options.add("LabPressure", Option(24, 0, 96));
-    options.add("LabFocus", Option(0, 0, 63, [this](const Option&) -> std::optional<std::string> {
+    options.add("LabFocus", Option(0, 0, 127, [this](const Option&) -> std::optional<std::string> {
         search_clear();
         return std::nullopt;
     }));
