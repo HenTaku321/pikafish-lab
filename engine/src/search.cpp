@@ -192,11 +192,12 @@ void Search::Worker::start_searching() {
 
     accumulatorStack.reset();
     rootPos.use_lab_natural_clock(int(options["LabNaturalClock"]) != 0);
-    rootPos.use_lab_tension(int(options["LabTension"]) != 0);
+    labFocus = int(options["LabFocus"]);
+    rootPos.use_lab_tension(int(options["LabTension"]) != 0, labFocus);
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labRestored = 0;
-    labFocus = int(options["LabFocus"]);
+    labRing = labEscort = 0;
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -276,6 +277,9 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (bestThread->labFocus & 24)
+        sync_cout << "info string lab-opportunity ring=" << bestThread->labRing
+                  << " escort=" << bestThread->labEscort << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -2004,6 +2008,58 @@ TimePoint Search::Worker::elapsed() const {
 }
 
 
+namespace {
+
+// Count real attack lines, not just forward material. For the cannon,
+// attacks_by uses the occupied board, so a screen is required. A single
+// attacker cannot earn a coordination bonus by covering multiple squares.
+int palace_coordination(const Position& pos, Color us) {
+    const Bitboard palace = Palace & HalfBB[~us];
+    const Bitboard exits  = Attacks::attacks_bb(KING, pos.king_square(~us));
+    Bitboard       pieces = pos.pieces(us, ROOK, KNIGHT, CANNON, PAWN);
+    Bitboard       covered = 0, doubled = 0;
+    int            attackers = 0;
+    while (pieces)
+    {
+        const Square    s = pop_lsb(pieces);
+        const PieceType t = type_of(pos.piece_on(s));
+        const Bitboard contact = palace & (t == PAWN ? Attacks::attacks_bb(t, s, us)
+                                                      : Attacks::attacks_bb(t, s, pos.pieces()));
+        attackers += bool(contact);
+        doubled |= covered & contact;
+        covered |= contact;
+    }
+    if (attackers < 2)
+        return 0;
+    return std::min(64, 8 * (attackers - 1) + 6 * popcount(covered & exits)
+                          + 5 * popcount(doubled) + 3 * popcount(covered));
+}
+
+// Sparse endings: seek a supported pawn on a useful file. Do not reward
+// drifting to the back rank or multiplying the same positional feature.
+int escorted_pawn(const Position& pos, Color us) {
+    Bitboard pawns = pos.pieces(us, PAWN) & HalfBB[~us];
+    if (!pawns)
+        return 0;
+    const Bitboard cover = pos.attacks_by<ROOK>(us) | pos.attacks_by<KNIGHT>(us)
+                         | pos.attacks_by<CANNON>(us) | pos.attacks_by<PAWN>(us);
+    pawns &= cover;
+    int best = 0;
+    while (pawns)
+    {
+        const Square s = pop_lsb(pawns);
+        const int advance = us == WHITE ? int(rank_of(s)) : 9 - int(rank_of(s));
+        if (advance < 9)
+        {
+            const int gap = distance<File>(s, pos.king_square(~us));
+            best = std::max(best, 8 * (advance - 4) + 6 * std::max(0, 3 - gap));
+        }
+    }
+    return best;
+}
+
+}  // namespace
+
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
@@ -2016,14 +2072,36 @@ Value Search::Worker::evaluate(const Position& pos) {
     // Fade out for clearly better/worse positions, or if either side has at most
     // a rook's worth of attacking material. Terminal values never use this term.
     constexpr Value Fade = 240, MaxBonus = 96, FullMaterial = 3 * KnightValue;
+    const Color root = pos.lab_tension_side();
+    const int sign = pos.side_to_move() == root ? 1 : -1;
     const Value balance = Fade - std::abs(value);
+    Value extra = 0;
+    // Only static evaluations. No root score edits, extra go commands,
+    // reductions, extensions, or changes to terminal/repetition handling.
+    if ((labFocus & 8) && balance > 0 && Lab::major_count(pos) > 4)
+    {
+        const int ours = palace_coordination(pos, root);
+        const int theirs = palace_coordination(pos, ~root);
+        extra = (ours - theirs) * balance / Fade;
+        labRing += extra != 0;
+    }
+    else if ((labFocus & 16) && Lab::major_count(pos) <= 4)
+    {
+        const int edge = sign * value;
+        if (edge > 0 && edge < 600)
+        {
+            const int weight = std::min({edge, 120, 600 - edge});
+            extra = escorted_pawn(pos, root) * weight / 120;
+            labEscort += extra != 0;
+        }
+    }
     if (balance <= 0)
-        return value;
+        return value + sign * extra;
 
     const Value material = std::clamp(std::min(pos.major_material(WHITE), pos.major_material(BLACK))
                                        - RookValue, 0, FullMaterial);
     const Value bonus = MaxBonus * material * balance / (FullMaterial * Fade);
-    return value + (pos.side_to_move() == pos.lab_tension_side() ? bonus : -bonus);
+    return value + sign * (bonus + extra);
 }
 
 namespace {

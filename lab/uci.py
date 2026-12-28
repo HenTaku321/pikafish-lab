@@ -12,6 +12,7 @@ NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
 PRACTICAL_FIELDS = {'mode', 'restored'}
 PLAN_FIELDS = {'pressure', 'focus', 'defenses', 'order_nodes', 'progress'}
+OPPORTUNITY_FIELDS = {'ring', 'escort'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -96,10 +97,14 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     plan = None
+    opportunity = None
     trace = None
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-opportunity '):
+            opportunity = _integer_trace(line, opportunity, OPPORTUNITY_FIELDS, 'opportunity')
+            continue
         if line.startswith('info string lab-plan '):
             plan = _integer_trace(line, plan, PLAN_FIELDS, 'plan')
             continue
@@ -159,6 +164,8 @@ def parse_search(lines, depth, multi):
     result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
     if plan is not None:
         result['plan'] = plan
+    if opportunity is not None:
+        result['opportunity'] = opportunity
     if practical is not None:
         result['practical'] = practical
     if root_depth is not None:
@@ -178,12 +185,20 @@ def parse_search(lines, depth, multi):
 
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 31 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
                    for bit, k in ((1, 'defenses'), (2, 'order_nodes'), (4, 'progress')))):
         raise ValueError('Unexpected engine pressure or search focus')
+    if focus & 24:
+        hits = line.get('opportunity')
+        if (not isinstance(hits, dict) or hits.keys() != OPPORTUNITY_FIELDS
+                or any(type(v) is not int or v < 0 for v in hits.values())
+                or hits['ring'] and not focus & 8 or hits['escort'] and not focus & 16):
+            raise ValueError('Unexpected opportunity evaluation')
+    elif 'opportunity' in line:
+        raise ValueError('Inactive opportunity evaluation')
 
 
 def check_root_depth(line, full):

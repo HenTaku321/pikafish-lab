@@ -175,9 +175,9 @@ class Position {
     int   rule60_count() const;
     void  use_lab_natural_clock(bool on) { labNaturalClock = on; }
     bool  uses_lab_natural_clock() const { return labNaturalClock; }
-    void  use_lab_tension(bool on) {
+    void  use_lab_tension(bool on, int mode = 0) {
         labTensionSide = sideToMove;
-        labSearchSalt = on ? make_key(0x4C61625400000000ULL + u64(sideToMove)) : 0;
+        labSearchSalt = on ? make_key(0x4C61625400000000ULL + u64(mode & 24) + u64(sideToMove)) : 0;
     }
     bool  uses_lab_tension() const { return labSearchSalt != 0; }
     Color lab_tension_side() const { return labTensionSide; }

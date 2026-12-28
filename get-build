@@ -7,9 +7,10 @@ repo=HenTaku321/pikafish-lab
 sha=$(git rev-parse HEAD)
 run=${1:?usage: ./get-build RUN_ID}
 [[ $run =~ ^[0-9]+$ ]]
-branch=$(git symbolic-ref --quiet --short HEAD)
+branch=$(git symbolic-ref --quiet --short HEAD || printf longterm)
 [[ $branch == main || $branch == longterm ]]
 [[ -z $(git status --porcelain) ]]
+[[ $(gh api "repos/$repo" --jq .visibility) == public ]]
 [[ $(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha) == "$sha" ]]
 [[ $(gh api "repos/$repo/actions/runs/$run" --jq '[.head_sha,.head_branch,.conclusion,.event,.path,.run_attempt] | join(" ")') == "$sha $branch success workflow_dispatch .github/workflows/linux.yml 1" ]]
 dest=$(realpath -m ../output/pikafish-lab/builds)

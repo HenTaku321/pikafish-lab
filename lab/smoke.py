@@ -244,12 +244,26 @@ def check(binary, net):
             check_root_verification(engine)
             check_practical(engine)
             from .uci import check_plan
-            for mask in (0, 1, 2, 4, 7, 0):
+            for mask in (0, 1, 2, 4, 7, 8, 16, 31, 0):
                 pressure = 72 if mask else 48
-                engine.configure(LabFocus=mask, LabPressure=pressure, LabPractical=0, MultiPV=2)
+                engine.configure(LabFocus=mask, LabPressure=pressure, LabPractical=0, MultiPV=2, LabTension=1)
                 probe = search(engine, [], 9)
                 check_plan(probe, pressure, mask)
                 assert bool(probe['plan']['order_nodes']) == bool(mask & 2)
+                if mask == 8:
+                    assert probe['opportunity']['ring'] > 0, probe
+            engine.configure(LabFocus=16, MultiPV=2)
+            for turn in ('w', 'b'):
+                board = '3akab2/9/4b4/3P5/9/3R5/9/9/4A4/r2AK4'
+                if turn == 'b':
+                    board = '/'.join(reversed(board.swapcase().split('/')))
+                engine.send('ucinewgame')
+                engine.send(f'position fen {board} {turn} - - 0 35')
+                engine.send('go depth 7')
+                probe = parse_search(engine.until('bestmove'), 7, 2)
+                check_plan(probe, 48, 16)
+                assert probe['opportunity']['escort'] > 0, probe
+            engine.configure(LabFocus=0)
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)
