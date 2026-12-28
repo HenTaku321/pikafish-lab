@@ -22,6 +22,7 @@ ENGINE_SHA = '9030f467d7e2c2064a860e89e5d0f2d2ee14e162ef3cec97a482c1d4bf6dd8c5'
 MODEL = 'dcb4e4ce680472b596659d35ab60125cc2eff2372352a0dd37cb0d5dce4b263a'
 # Ordered [canonical game hash, result, ICCS text] for the 804 training rows only.
 TRAIN_SHA = '17400ea46db27c361cc21d0b3600be6a6476a241f9f6360f6747c304479c8ca3'
+PREFIX_SHA = 'e3bf11adc9df90278a6ce25cad9b4b2864380e231fdd55e863f2fe611dab9f0a'
 PROBES, PAIRS = 128, 8
 
 
@@ -100,7 +101,7 @@ def ready(state):
         raise ValueError('Wait for practical-v1 screening and promotion to finish')
 
 
-def inputs(commit):
+def inputs(commit, *, frozen_prefixes=None):
     if (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != commit
             or subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True).strip()):
         raise ValueError('Require clean, pinned pilot checkout')
@@ -110,7 +111,9 @@ def inputs(commit):
             or read(model.parent / 'metrics.json')['counts'] != dict(train=804, valid=107, test=89)):
         raise ValueError('Original B engine or weights changed')
     goal, kit = fixtures.verify_kit(rules_only=True)
-    rows = probes(training_rows(STATE / 'corpus.sqlite3'))
+    if frozen_prefixes is not None and fingerprint(frozen_prefixes) != PREFIX_SHA:
+        raise ValueError('Not the original frozen training prefixes')
+    rows = probes(training_rows(STATE / 'corpus.sqlite3')) if frozen_prefixes is None else frozen_prefixes
     plan = dict(driver=commit, inputs=arena.provenance(binary, kit), weights=screen.ORIGINAL,
                 model=MODEL, train=TRAIN_SHA, options=BASE.options(), probes=fingerprint(rows),
                 max_probes=PROBES, max_pairs=PAIRS, rounds=[7, 48], limit=goal.PLY_LIMIT)
