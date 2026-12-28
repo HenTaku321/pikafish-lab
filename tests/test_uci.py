@@ -4,6 +4,29 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_quiet_threat_requires_real_two_line_search_and_ordered_counts(self):
+        msg = 'info string lab-threat eligible=7 restored=2 forks=1'
+        lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
+                 'info depth 17 multipv 2 score cp 7 nodes 99 pv h0g2',
+                 'info string lab policy=1 majors=8',
+                 'info string lab-plan pressure=48 focus=128 defenses=0 order_nodes=0 progress=0',
+                 'bestmove b0c2']
+        active = parse_search([msg, *lines], 17, 2)
+        check_plan(active, 48, 128)
+        for item in (msg + ' restored=1', msg[:-1] + 'x'):
+            with self.assertRaisesRegex(ValueError, 'threat'):
+                parse_search([item, *lines], 17, 2)
+        with self.assertRaisesRegex(ValueError, 'threat'):
+            parse_search([msg, msg, *lines], 17, 2)
+        for bad in (parse_search(lines, 17, 2), dict(active, dep=4), dict(active, multi=4),
+                    dict(active, pv=active['pv'][:1]), dict(active, trace={'majors':'4'}),
+                    *(dict(active, threat=dict(active['threat'], **patch)) for patch in
+                      [dict(eligible=100), dict(restored=8), dict(forks=3), dict(forks=-1), dict(forks=True)])):
+            with self.assertRaisesRegex(ValueError, 'threat'):
+                check_plan(bad, 48, 128)
+        with self.assertRaisesRegex(ValueError, 'Inactive'):
+            check_plan(dict(active, plan=dict(active['plan'], focus=0)), 48, 0)
+
     def test_agreement_matches_by_move_with_independent_previous_iteration(self):
         def parse(older, prior, veto, *, width=2, majors=8, base=1, limit=6, extra=()):
             pv = [f'info depth 16 multipv {i} score {value} pv {move}'

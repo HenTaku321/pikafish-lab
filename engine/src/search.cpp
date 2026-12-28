@@ -60,6 +60,31 @@ constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
 constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
 
+// Return 2 for a fork, 1 for a lower-value attacker gaining contact, 0 otherwise.
+// This is a quiet, legal move on the parent. Occupancy must change for horse
+// legs, cannon screens and rook rays. A continuing attack alone is not new.
+int quiet_threat(const Position& pos, Move move, Color us, PieceType pt) {
+    if (pt != ROOK && pt != KNIGHT && pt != CANNON && pt != PAWN)
+        return 0;
+    const Square from = move.from_sq(), to = move.to_sq();
+    if ((HalfBB[us] & from) && (HalfBB[~us] & to))
+        return 0;  // Never stack this restoration on river entry initiative.
+    const Bitboard enemy = pos.pieces(~us, ROOK, KNIGHT, CANNON);
+    auto targets = [&](Square square, Bitboard occupied) {
+        return enemy & (pt == PAWN ? Attacks::attacks_bb(pt, square, us)
+                                    : Attacks::attacks_bb(pt, square, occupied));
+    };
+    const Bitboard after = targets(to, pos.pieces() ^ from ^ to);
+    if (!after)
+        return 0;
+    const Bitboard fresh = after & ~targets(from, pos.pieces());
+    if (!fresh || !pos.see_ge(move, 0))
+        return 0;
+    if (more_than_one(after))
+        return 2;
+    return pt == PAWN || (pt != ROOK && (fresh & pos.pieces(~us, ROOK)));
+}
+
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
@@ -199,6 +224,7 @@ void Search::Worker::start_searching() {
     labRestored = 0;
     labRing = labEscort = 0;
     labRival = {};
+    labThreat = {};
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -284,6 +310,10 @@ void Search::Worker::start_searching() {
     if (bestThread->labFocus & 32)
         sync_cout << "info string lab-rival eligible=" << bestThread->labRival.eligible
                   << " tested=" << bestThread->labRival.tested << sync_endl;
+    if (bestThread->labFocus & 128)
+        sync_cout << "info string lab-threat eligible=" << bestThread->labThreat.eligible
+                  << " restored=" << bestThread->labThreat.restored
+                  << " forks=" << bestThread->labThreat.forks << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -342,6 +372,8 @@ bool Search::Worker::iterative_deepening() {
     usize multiPV = usize(options["MultiPV"]);
     const bool rivalPair = (labFocus & 32) && multiPV == 2 && !rootPos.checkers()
                         && Lab::major_count(rootPos) > 4;
+    labThreat.active = (labFocus & 128) && multiPV == 2 && rootMoves.size() >= 2
+                    && !rootPos.checkers() && Lab::major_count(rootPos) > 4;
     if (Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
     const int pressure = options["LabPressure"];
@@ -1374,6 +1406,14 @@ moves_loop:  // When in check, search starts here
         // SEE is defined on the parent. Do not extend an already full-depth move.
         const bool spareLatePly = labEndgame && PvNode && ss->ply < 6 && !ss->inCheck
                                && !capture && depth >= 2 && moveCount > 1 && pos.see_ge(move);
+        int threat = 0;
+        if (labThreat.active && PvNode && rootDepth >= 5 && depth >= 5 && moveCount > 1
+            && ss->ply <= 4 && ss->ply % 2 == 0 && !ss->inCheck && !givesCheck && !capture
+            && Lab::major_count(pos) > 4)
+        {
+            threat = quiet_threat(pos, move, us, type_of(movedPiece));
+            labThreat.eligible += threat != 0;
+        }
 
         // Step 17. Make the move
         do_move(pos, move, st, givesCheck, capture, ss);
@@ -1457,6 +1497,14 @@ moves_loop:  // When in check, search starts here
             {
                 ++d;
                 ++labRestored;
+            }
+            // One ply of an actual reduction only, before the original null-window
+            // search. No extra recheck, score change or deeper root iteration.
+            if (threat && d < newDepth)
+            {
+                ++d;
+                ++labThreat.restored;
+                labThreat.forks += threat == 2;
             }
             // Restore at most one reduced ply. No additional root search or score bonus.
             if (labFocus && PvNode && depth >= 5 && ss->ply <= 5 && d < newDepth && !capture)

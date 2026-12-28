@@ -170,7 +170,7 @@ def check_practical(engine):
     engine.configure(**Policy('B').options())
 
 
-def check_rival(engine):
+def check_search_ablations(engine):
     from .uci import check_plan
     from .match import trace_pick
     from .screen import BASE
@@ -217,6 +217,29 @@ def check_rival(engine):
         on['plan']['focus'] = 0
         assert stable(off) == stable(on), params
     assert stable(baseline) == stable(probe(0))
+
+    # Two horses can move to e4, attacking both rooks on d6/f6. Exercise
+    # both orientations and the full opening, without any real game input.
+    board = '4k4/4a4/9/3r1r3/9/9/2N1P1N2/9/9/R2AK3R'
+    flip = '/'.join(reversed(board.swapcase().split('/')))
+    restored = changed = 0
+    for pos in ('startpos', f'fen {board} w - - 0 15', f'fen {flip} b - - 0 15'):
+        off = probe(0, 17, 2, pos)
+        on = probe(128, 17, 2, pos)
+        assert stable(on) == stable(probe(128, 17, 2, pos))
+        assert stable(off) == stable(probe(0, 17, 2, pos))
+        counts = on.pop('threat')
+        restored += counts['restored']
+        changed += on['pv'][0]['n'] != off['pv'][0]['n']
+        on['plan']['focus'] = 0
+        if not counts['restored']:
+            assert stable(on) == stable(off)
+    assert restored and changed, (restored, changed)
+    for params in [(4,), (8, 1), (8, 4), (9, 2, check), (9, 2, sparse), (9, 2, 'startpos', 'b0c2')]:
+        off, on = probe(0, *params), probe(128, *params)
+        assert on.pop('threat') == dict(eligible=0, restored=0, forks=0)
+        on['plan']['focus'] = 0
+        assert stable(off) == stable(on), params
 
 
 def check_agreement(engine):
@@ -327,7 +350,7 @@ def check(binary, net):
                 (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
             check_root_verification(engine)
             check_practical(engine)
-            check_rival(engine)
+            check_search_ablations(engine)
             check_agreement(engine)
             from .uci import check_plan
             for mask in (0, 1, 2, 4, 7, 8, 16, 31, 63, 0):
@@ -358,7 +381,7 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck, practical, rival ordering, PV agreement and horizon checks OK')
+              'tension, root recheck, practical, rival ordering, quiet threats, PV agreement and horizon checks OK')
 
 
 if __name__ == '__main__':

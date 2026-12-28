@@ -359,6 +359,10 @@ class Worker {
         usize eligible = 0, tested = 0;
         bool  seen = false;
     } labRival{};
+    struct {
+        bool active = false;
+        u64 eligible = 0, restored = 0, forks = 0;
+    } labThreat{};
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {

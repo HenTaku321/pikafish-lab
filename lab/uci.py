@@ -15,6 +15,7 @@ PLAN_FIELDS = {'pressure', 'focus', 'defenses', 'order_nodes', 'progress'}
 OPPORTUNITY_FIELDS = {'ring', 'escort'}
 RIVAL_FIELDS = {'eligible', 'tested'}
 AGREEMENT_FIELDS = {'base', 'limit', 'prior', 'blocked'}
+THREAT_FIELDS = {'eligible', 'restored', 'forks'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -100,6 +101,7 @@ def parse_search(lines, depth, multi):
     rows = {}
     previous = {}
     agreement = None
+    threat = None
     plan = None
     opportunity = None
     rival = None
@@ -107,6 +109,9 @@ def parse_search(lines, depth, multi):
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-threat '):
+            threat = _integer_trace(line, threat, THREAT_FIELDS, 'threat')
+            continue
         if line.startswith('info string lab-agreement '):
             agreement = _integer_trace(line, agreement, AGREEMENT_FIELDS, 'agreement')
             continue
@@ -184,6 +189,8 @@ def parse_search(lines, depth, multi):
         result['opportunity'] = opportunity
     if rival is not None:
         result['rival'] = rival
+    if threat is not None:
+        result['threat'] = threat
     if agreement is not None:
         result['agreement'] = agreement
         result['previous'] = [previous[i] for i in sorted(previous)]
@@ -240,7 +247,7 @@ def check_agreement(line):
 
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 127 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 255 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -265,6 +272,18 @@ def check_plan(line, pressure, focus):
             raise ValueError('Unexpected rival iteration counts')
     elif 'rival' in line:
         raise ValueError('Inactive rival ordering')
+    if focus & 128:
+        data = line.get('threat')
+        limit = max(v['n'] for v in line['pv'])
+        if (line['dep'] < 5 or line['multi'] != 2 or len(line['pv']) != 2
+                or line.get('trace') and int(line['trace']['majors']) <= 4):
+            limit = 0
+        if (not isinstance(data, dict) or data.keys() != THREAT_FIELDS
+                or any(type(n) is not int for n in data.values())
+                or not 0 <= data['forks'] <= data['restored'] <= data['eligible'] <= limit):
+            raise ValueError('Unexpected quiet threat restoration')
+    elif 'threat' in line:
+        raise ValueError('Inactive quiet threat restoration')
     if focus & 64 and line.get('trace') is not None:
         check_agreement(line)
     elif 'agreement' in line or 'previous' in line:
