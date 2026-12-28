@@ -47,7 +47,8 @@ def replay(run):
         raise ValueError('Require pinned clean checkouts and receipt')
     head = git(ROOT, 'rev-parse', 'HEAD')
     subprocess.run(['git', 'diff', '--exit-code', '--quiet', info['driver'], head, '--', 'lab',
-                    ':(exclude)lab/cloud_replay.py', 'cloud/runner.py'], cwd=ROOT, check=True)
+                    ':(exclude)lab/cloud_replay.py', ':(exclude)lab/paired_v2.py',
+                    'cloud/runner.py'], cwd=ROOT, check=True)
     # Check both the original artifact and the independently stored extracted records.
     with TemporaryDirectory(dir=OUT) as tmp:
         tmp = Path(tmp)
@@ -102,7 +103,10 @@ def replay(run):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--screen' and not __package__:
         audit_screen(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--paired-v2' and __package__:
+        from cloud.paired_v2 import replay as replay_v2
+        replay_v2(sys.argv[2])
     elif len(sys.argv) == 2:
         replay(sys.argv[1])
     else:
-        raise SystemExit('Usage: ./run cloud-replay RUN_ID')
+        raise SystemExit('Usage: ./run cloud-replay [--paired-v2] RUN_ID')

@@ -1,0 +1,121 @@
+name: Paired diagnostic v2
+run-name: Paired v2 / ${{ github.ref_name }}
+on:
+  push:
+    branches: [paired-pilot-v2]
+    tags: ['lab-paired-v2-32', 'lab-paired-v2-resume-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: diagnostic-v1
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: driver
+        shell: bash
+    env:
+      GH_PROMPT_DISABLED: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: driver
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check trigger and set isolated state
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          echo "LAB_STATE=$RUNNER_TEMP/lab-state" >> "$GITHUB_ENV"
+      - name: Frozen dependencies and anonymous prefixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash cloud/setup.sh
+          gh release download lab-inputs-v2 --pattern prefixes-v2.json --dir "$LAB_STATE"
+      - name: Preflight engines and v2 inputs (only operation on branch pushes)
+        run: |
+          bash cloud/limit.sh preflight
+          bash cloud/limit.sh paired-v2 check
+      - name: Validate tag or restore an interrupted checkpoint
+        id: restore
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m cloud.paired_v2 restore
+      - name: Freeze all 32 starts and root-only predictions
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh paired-v2 0
+          python3 -B -m cloud.paired_v2 seal starts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: starts
+          path: ${{ runner.temp }}/lab-state/starts.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 01-08
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh paired-v2 8
+          python3 -B -m cloud.paired_v2 seal pair08
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair08
+          path: ${{ runner.temp }}/lab-state/pair08.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 09-16
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh paired-v2 16
+          python3 -B -m cloud.paired_v2 seal pair16
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair16
+          path: ${{ runner.temp }}/lab-state/pair16.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 17-24
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh paired-v2 24
+          python3 -B -m cloud.paired_v2 seal pair24
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair24
+          path: ${{ runner.temp }}/lab-state/pair24.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Finish 25-32 and replay all 64 branches read-only
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh paired-v2 32
+          python3 -B -m cloud.paired_v2 seal result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: result
+          path: ${{ runner.temp }}/lab-state/result.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve interrupted progress
+        if: failure() && steps.restore.outcome == 'success'
+        id: save
+        run: python3 -B -m cloud.paired_v2 seal interrupted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure() && steps.save.outcome == 'success'
+        with:
+          name: interrupted
+          path: ${{ runner.temp }}/lab-state/interrupted.tar.gz
+          if-no-files-found: error
+          retention-days: 30

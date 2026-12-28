@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $GITHUB_ACTIONS == true && $RUNNER_ENVIRONMENT == github-hosted ]]
+command=("$GITHUB_WORKSPACE/driver/cloud/runner.py" "$1")
 case "$1" in
   preflight|batch1|batch2) root="$GITHUB_WORKSPACE/frozen";;
   paired) root="$GITHUB_WORKSPACE/driver";;
+  paired-v2)
+    root="$GITHUB_WORKSPACE/driver"
+    command=(-m cloud.paired_v2 play "$2");;
   *) exit 2;;
 esac
 sudo systemd-run --wait --pipe --collect --unit=pikafish-lab --uid="$(id -u)" --gid="$(id -g)" \
@@ -12,4 +16,4 @@ sudo systemd-run --wait --pipe --collect --unit=pikafish-lab --uid="$(id -u)" --
   -p OOMPolicy=kill -p PrivateNetwork=yes -E GITHUB_ACTIONS=true -E "GITHUB_SHA=$GITHUB_SHA" \
   -E "LAB_STATE=$LAB_STATE" -E "HOME=$HOME" -E "PATH=$RUNNER_TEMP/input/dart-sdk/bin:/usr/bin:/bin" \
   -E OPENBLAS_NUM_THREADS=1 -E MKL_NUM_THREADS=1 -E OMP_NUM_THREADS=1 -E NUMEXPR_NUM_THREADS=1 \
-  /usr/bin/python3 -Bu "$GITHUB_WORKSPACE/driver/cloud/runner.py" "$1"
+  /usr/bin/python3 -Bu "${command[@]}"
