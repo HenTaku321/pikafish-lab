@@ -1,0 +1,178 @@
+name: Midgame protection v3
+run-name: Mid-v3 / ${{ github.ref_name }}
+on:
+  push:
+    branches: [mid-v3]
+    tags: ['lab-mid-v3-32', 'lab-mid-v3-resume-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: diagnostic-v1
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: driver
+        shell: bash
+    env:
+      GH_PROMPT_DISABLED: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: driver
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a first attempt in an isolated directory
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          echo "LAB_STATE=$RUNNER_TEMP/lab-state" >> "$GITHUB_ENV"
+      - name: Frozen B, referee and anonymous input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash cloud/setup.sh mid-v3
+          gh release download lab-inputs-v3 --pattern prefixes-v3.json --dir "$LAB_STATE"
+      - name: Check all starts and the 2/3 cp and 4/5 material boundaries
+        run: bash cloud/limit.sh mid-v3 check
+      - name: Validate tag or restore interrupted state
+        id: restore
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m cloud.mid_v3 restore
+      - name: Freeze all 32 starts
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh mid-v3 0
+          python3 -B -m cloud.mid_v3 seal starts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: starts
+          path: ${{ runner.temp }}/lab-state/starts.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 01-04
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh mid-v3 4
+          python3 -B -m cloud.mid_v3 seal pair04
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair04
+          path: ${{ runner.temp }}/lab-state/pair04.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 05-08
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh mid-v3 8
+          python3 -B -m cloud.mid_v3 seal pair08
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair08
+          path: ${{ runner.temp }}/lab-state/pair08.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 09-12
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh mid-v3 12
+          python3 -B -m cloud.mid_v3 seal pair12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair12
+          path: ${{ runner.temp }}/lab-state/pair12.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 13-16
+        id: gate
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh mid-v3 16
+          python3 -B -m cloud.mid_v3 seal pair16
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: pair16
+          path: ${{ runner.temp }}/lab-state/pair16.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 17-20
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh mid-v3 20
+          python3 -B -m cloud.mid_v3 seal pair20
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: pair20
+          path: ${{ runner.temp }}/lab-state/pair20.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 21-24
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh mid-v3 24
+          python3 -B -m cloud.mid_v3 seal pair24
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: pair24
+          path: ${{ runner.temp }}/lab-state/pair24.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 25-28
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh mid-v3 28
+          python3 -B -m cloud.mid_v3 seal pair28
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: pair28
+          path: ${{ runner.temp }}/lab-state/pair28.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete pairs 29-32
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh mid-v3 32
+          python3 -B -m cloud.mid_v3 seal pair32
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: pair32
+          path: ${{ runner.temp }}/lab-state/pair32.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish only a fully replayed screen
+        if: github.ref_type == 'tag'
+        run: python3 -B -m cloud.mid_v3 seal result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: result
+          path: ${{ runner.temp }}/lab-state/result.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve interrupted progress
+        if: failure() && steps.restore.outcome == 'success'
+        id: save
+        run: python3 -B -m cloud.mid_v3 seal interrupted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure() && steps.save.outcome == 'success'
+        with:
+          name: interrupted
+          path: ${{ runner.temp }}/lab-state/interrupted.tar.gz
+          if-no-files-found: error
+          retention-days: 30

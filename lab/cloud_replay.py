@@ -106,7 +106,10 @@ if __name__ == '__main__':
     elif len(sys.argv) == 3 and sys.argv[1] == '--paired-v2' and __package__:
         from cloud.paired_v2 import replay as replay_v2
         replay_v2(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == '--mid-v3' and __package__:
+        from cloud.mid_v3 import replay as replay_v3
+        replay_v3(sys.argv[2])
     elif len(sys.argv) == 2:
         replay(sys.argv[1])
     else:
-        raise SystemExit('Usage: ./run cloud-replay [--paired-v2] RUN_ID')
+        raise SystemExit('Usage: ./run cloud-replay [--paired-v2|--mid-v3] RUN_ID')

@@ -6,7 +6,9 @@ set -euo pipefail
 grep -qw avx2 /proc/cpuinfo
 base=34a81505a04cb4eaa33ebe0bf272b349bce67859
 prev=d6d95d5d16afc89707e252ec6a2db952602f5d35
-git worktree add --quiet --detach ../frozen "$base"
+if [[ ${1:-} != mid-v3 ]]; then
+  git worktree add --quiet --detach ../frozen "$base"
+fi
 mkdir "$LAB_STATE" "$RUNNER_TEMP/input"
 fetch() {
   local run=$1 sha=$2 dest="$LAB_STATE/builds/$2"
@@ -17,12 +19,18 @@ fetch() {
   echo "$run" > "$dest/RUN"
 }
 fetch 52186574152 "$base"
-fetch 52155231904 "$prev"
+if [[ ${1:-} != mid-v3 ]]; then fetch 52155231904 "$prev"; fi
 gh release download lab-inputs-v1 --pattern inputs-v1.tar.gz --dir "$RUNNER_TEMP/input"
 url=$(awk '/https:.*pikafish.nnue$/ {print $1;exit}' .github/workflows/linux.yml)
 cd "$RUNNER_TEMP/input"
 echo '16700812e3f19879863db5ceb2e0e2853edc6eba971fce49785865d98dcd4e28  inputs-v1.tar.gz' | sha256sum -c -
-tar --no-same-owner -xzf inputs-v1.tar.gz
+if [[ ${1:-} == mid-v3 ]]; then
+  # No old screening starts, reference results or expanded weights.
+  tar --no-same-owner -xzf inputs-v1.tar.gz --wildcards 'mobile/*' 'seed/prefixes.json' \
+    'models/dcb4e4ce680472b596659d35ab60125cc2eff2372352a0dd37cb0d5dce4b263a/*' 'libmultistockfish_pikafish.so'
+else
+  tar --no-same-owner -xzf inputs-v1.tar.gz
+fi
 mv mobile "$GITHUB_WORKSPACE/"
 touch "$GITHUB_WORKSPACE/mobile/output/xiangqi-rank166-rapid-wins-100-2026-09-26/batch.lock"
 mv models seed "$LAB_STATE/"
