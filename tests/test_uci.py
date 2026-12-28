@@ -1,9 +1,29 @@
 import unittest
-from lab.uci import (check_natural_clock, check_quiet_checks, check_root_depth, check_root_lmr,
+from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_root_depth, check_root_lmr,
                      check_root_recheck, check_tension, parse_search)
 
 
 class UciTests(unittest.TestCase):
+    def test_previous_iteration_rival_trace(self):
+        data = ['info depth 17 multipv 1 score cp 7 pv b0c2',
+                'info depth 17 multipv 2 score cp 4 pv h0g2',
+                'info string lab-plan pressure=48 focus=32 defenses=0 order_nodes=0 progress=0']
+        record = 'info string lab-rival eligible=8 tested=7'
+        def parse(*lines):
+            return parse_search([*data, *lines, 'bestmove b0c2'], 17, 2)
+        line = parse(record)
+        check_plan(line, 48, 32)
+        self.assertEqual(line['rival'], dict(eligible=8, tested=7))
+        for change in ((), (record, record), (record + ' extra=1',), (record.replace('8', '11'),),
+                       (record.replace('7', '9'),), (record.replace('7', '-1'),)):
+            with self.assertRaises(ValueError):
+                check_plan(parse(*change), 48, 32)
+        for update in (dict(dep=7), dict(pv=line['pv'][:1]), dict(trace=dict(majors='4')), dict(multi=4)):
+            with self.assertRaises(ValueError):
+                check_plan(dict(line, **update), 48, 32)
+        with self.assertRaises(ValueError):
+            check_plan(dict(line, plan=dict(line['plan'], focus=0)), 48, 0)
+
     def test_real_pv_order_preserved(self):
         lines = ['info depth 16 multipv 2 score cp 0 pv h2e2',
                  'info depth 17 multipv 1 score cp 12 nodes 15 time 4 pv h0g2',

@@ -354,6 +354,11 @@ class Worker {
     int   labFocus = 0;
     u64   labDefenses = 0, labProgress = 0, labOrderNodes = 0;
     u64   labRing = 0, labEscort = 0;
+    struct {
+        Move  leader = Move::none(), challenger = Move::none();
+        usize eligible = 0, tested = 0;
+        bool  seen = false;
+    } labRival{};
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {

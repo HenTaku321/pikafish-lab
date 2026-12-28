@@ -198,6 +198,7 @@ void Search::Worker::start_searching() {
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labRestored = 0;
     labRing = labEscort = 0;
+    labRival = {};
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -280,6 +281,9 @@ void Search::Worker::start_searching() {
     if (bestThread->labFocus & 24)
         sync_cout << "info string lab-opportunity ring=" << bestThread->labRing
                   << " escort=" << bestThread->labEscort << sync_endl;
+    if (bestThread->labFocus & 32)
+        sync_cout << "info string lab-rival eligible=" << bestThread->labRival.eligible
+                  << " tested=" << bestThread->labRival.tested << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -336,6 +340,8 @@ bool Search::Worker::iterative_deepening() {
     }
 
     usize multiPV = usize(options["MultiPV"]);
+    const bool rivalPair = (labFocus & 32) && multiPV == 2 && !rootPos.checkers()
+                        && Lab::major_count(rootPos) > 4;
     if (Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
     const int pressure = options["LabPressure"];
@@ -385,6 +391,22 @@ bool Search::Worker::iterative_deepening() {
 
         usize pvFirst = 0;
         pvLast        = rootMoves.size();
+
+        // Keep the actual moves, not indices: aspiration retries sort rootMoves.
+        // Reuse only a completed, close pair, never a bound, mate or extra PV.
+        labRival.leader = labRival.challenger = Move::none();
+        labRival.seen = false;
+        if (rivalPair && multiPV == 2 && rootDepth >= 8
+            && !rootMoves[0].is_inexact() && !rootMoves[1].is_inexact()
+            && rootMoves[0].previousPV[0] != rootMoves[1].previousPV[0]
+            && std::abs(rootMoves[0].previousScore) <= 240
+            && rootMoves[0].previousScore >= rootMoves[1].previousScore
+            && rootMoves[0].previousScore - rootMoves[1].previousScore <= LAB_ROOT_LMR_MARGIN)
+        {
+            labRival.leader     = rootMoves[0].previousPV[0];
+            labRival.challenger = rootMoves[1].previousPV[0];
+            ++labRival.eligible;
+        }
 
         if (!threads.increaseDepth)
             searchAgainCounter++;
@@ -1142,9 +1164,15 @@ moves_loop:  // When in check, search starts here
 
     int moveCount = 0;
 
+    // Only count an actual promotion over a different legal root move, not
+    // an already second candidate, a filtered move, or a window retry.
+    Move displaced = Move::none();
+    bool inserted = false;
+
     // Step 14. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
-    while ((move = mp.next_move()) != Move::none())
+    while ((move = rootNode && displaced ? std::exchange(displaced, Move::none()) : mp.next_move())
+           != Move::none())
     {
         assert(move.is_ok());
 
@@ -1159,6 +1187,23 @@ moves_loop:  // When in check, search starts here
         // In MultiPV mode we also skip PV moves that have been already searched.
         if (rootNode && !std::count(rootMoves.begin() + pvIdx, rootMoves.begin() + pvLast, move))
             continue;
+
+        if constexpr (rootNode)
+        {
+            // Both moves were legal members of the same immutable root set.
+            // Return the displaced move next, skip the challenger when it
+            // comes up naturally. A new leader on a retry takes precedence.
+            if (inserted && move == labRival.challenger)
+                continue;
+            if (pvIdx == 0 && moveCount == 1 && labRival.challenger
+                && ttData.move == labRival.leader && move != labRival.challenger)
+            {
+                displaced = std::exchange(move, labRival.challenger);
+                inserted = true;
+                if (!std::exchange(labRival.seen, true))
+                    ++labRival.tested;
+            }
+        }
 
         ss->moveCount = ++moveCount;
 

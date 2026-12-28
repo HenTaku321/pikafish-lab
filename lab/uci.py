@@ -13,6 +13,7 @@ TENSION_FIELDS = {'enabled'}
 PRACTICAL_FIELDS = {'mode', 'restored'}
 PLAN_FIELDS = {'pressure', 'focus', 'defenses', 'order_nodes', 'progress'}
 OPPORTUNITY_FIELDS = {'ring', 'escort'}
+RIVAL_FIELDS = {'eligible', 'tested'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -98,10 +99,14 @@ def parse_search(lines, depth, multi):
     rows = {}
     plan = None
     opportunity = None
+    rival = None
     trace = None
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-rival '):
+            rival = _integer_trace(line, rival, RIVAL_FIELDS, 'rival')
+            continue
         if line.startswith('info string lab-opportunity '):
             opportunity = _integer_trace(line, opportunity, OPPORTUNITY_FIELDS, 'opportunity')
             continue
@@ -166,6 +171,8 @@ def parse_search(lines, depth, multi):
         result['plan'] = plan
     if opportunity is not None:
         result['opportunity'] = opportunity
+    if rival is not None:
+        result['rival'] = rival
     if practical is not None:
         result['practical'] = practical
     if root_depth is not None:
@@ -185,7 +192,7 @@ def parse_search(lines, depth, multi):
 
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 31 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 63 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -199,6 +206,17 @@ def check_plan(line, pressure, focus):
             raise ValueError('Unexpected opportunity evaluation')
     elif 'opportunity' in line:
         raise ValueError('Inactive opportunity evaluation')
+    if focus & 32:
+        counts = line.get('rival')
+        limit = max(0, line['dep'] - 7) if line['multi'] == len(line['pv']) == 2 else 0
+        if line.get('trace') and int(line['trace']['majors']) <= 4:
+            limit = 0
+        if (not isinstance(counts, dict) or counts.keys() != RIVAL_FIELDS
+                or any(type(v) is not int for v in counts.values())
+                or not 0 <= counts['tested'] <= counts['eligible'] <= limit):
+            raise ValueError('Unexpected rival iteration counts')
+    elif 'rival' in line:
+        raise ValueError('Inactive rival ordering')
 
 
 def check_root_depth(line, full):

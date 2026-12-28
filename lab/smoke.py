@@ -170,6 +170,55 @@ def check_practical(engine):
     engine.configure(**Policy('B').options())
 
 
+def check_rival(engine):
+    from .uci import check_plan
+    from .match import trace_pick
+    from .screen import BASE
+
+    def probe(mask, depth=17, width=2, position='startpos', only=''):
+        options = BASE.options()
+        if width == 1:
+            options['LabPolicyWeight'] = 0
+        engine.configure(LabFocus=mask, MultiPV=width, **options)
+        engine.send('ucinewgame')
+        engine.send('position ' + position)
+        engine.send(f'go depth {depth}' + (' searchmoves ' + only if only else ''))
+        result = parse_search(engine.until('bestmove'), depth, width)
+        check_plan(result, 48, mask)
+        if width == 1:
+            assert not result['trace']
+            check_root_depth(result, 1)
+        else:
+            trace_pick(result, BASE)
+        return result
+
+    def stable(line):
+        return dict(line, pv=[{k: v for k, v in item.items() if k != 't'} for item in line['pv']])
+
+    baseline = probe(0)
+    active = probe(32)
+    assert active['rival']['tested'] > 0, active
+    assert stable(active) == stable(probe(32))
+    assert baseline['pv'][0]['n'] != active['pv'][0]['n']
+    # Even if only two legal moves survive a wider request it is not a
+    # two-line search. With exactly two allowed moves no promotion is possible.
+    restricted = 'b0c2 h0g2'
+    check = 'fen rnbakabnr/9/7c1/p1p1p1p1p/9/4c4/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1'
+    sparse = 'fen r2ak4/4a4/9/9/9/9/9/9/4A4/R3KA3 w - - 0 55'
+    for params in [(7,), (9, 1), (9, 4), (9, 2, check), (9, 2, sparse),
+                   (10, 4, 'startpos', restricted), (10, 2, 'startpos', restricted)]:
+        off, on = probe(0, *params), probe(32, *params)
+        counts = on.pop('rival')
+        assert not counts['tested']
+        if len(params) == 4:
+            assert {v['pv'][0] for v in on['pv']} == set(restricted.split())
+        if len(params) != 4 or params[1] != 2:
+            assert not counts['eligible']
+        on['plan']['focus'] = 0
+        assert stable(off) == stable(on), params
+    assert stable(baseline) == stable(probe(0))
+
+
 def check(binary, net):
     with Engine(binary, net) as engine:
         masks = engine.replay(['b2e2', 'b9c7'])
@@ -243,8 +292,9 @@ def check(binary, net):
                 (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
             check_root_verification(engine)
             check_practical(engine)
+            check_rival(engine)
             from .uci import check_plan
-            for mask in (0, 1, 2, 4, 7, 8, 16, 31, 0):
+            for mask in (0, 1, 2, 4, 7, 8, 16, 31, 63, 0):
                 pressure = 72 if mask else 48
                 engine.configure(LabFocus=mask, LabPressure=pressure, LabPractical=0, MultiPV=2, LabTension=1)
                 probe = search(engine, [], 9)
@@ -272,7 +322,7 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck, practical and horizon checks OK')
+              'tension, root recheck, practical, rival ordering and horizon checks OK')
 
 
 if __name__ == '__main__':
