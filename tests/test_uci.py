@@ -4,6 +4,34 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_reserve_recomputes_root_gate_and_bounded_cost(self):
+        msg = 'info string lab-reserve ply=160 majors=4 active=1 hits=3 units=72'
+        lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
+                 'info depth 17 multipv 2 score cp 7 nodes 99 pv h0g2',
+                 'info string lab policy=1 majors=4',
+                 'info string lab-plan pressure=48 focus=256 defenses=0 order_nodes=0 progress=0',
+                 'info string lab-natural-clock enabled=1 count=25 other=24',
+                 'info string lab-tension enabled=1', 'bestmove b0c2']
+        active = parse_search([msg, *lines], 17, 2)
+        check_plan(active, 48, 256)
+        for bad in ([msg, msg], [msg + ' hits=4'], [msg + 'x']):
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                parse_search([*bad, *lines], 17, 2)
+        off = dict(active, reserve=dict(active['reserve'], active=0, hits=0, units=0))
+        changes = [dict(multi=4), dict(pv=active['pv'][:1]), dict(tension={'enabled':0}),
+                   *(dict(natural_clock=dict(active['natural_clock'], **v)) for v in
+                     [dict(enabled=0),dict(count=23),dict(other=23)])]
+        for change in changes:
+            check_plan(dict(off, **change), 48, 256)
+        for bad in [off, parse_search(lines, 17, 2), *(dict(active, **v) for v in changes),
+                    *(dict(active, reserve=dict(active['reserve'], **v)) for v in
+                      [dict(ply=159),dict(majors=5),dict(majors=3),dict(units=73),dict(hits=0),
+                       dict(units=2),dict(active=True),dict(hits=-1)])]:
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                check_plan(bad, 48, 256)
+        with self.assertRaisesRegex(ValueError, 'Inactive'):
+            check_plan(dict(active, plan=dict(active['plan'], focus=0)), 48, 0)
+
     def test_quiet_threat_requires_real_two_line_search_and_ordered_counts(self):
         msg = 'info string lab-threat eligible=7 restored=2 forks=1'
         lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',

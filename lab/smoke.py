@@ -241,6 +241,37 @@ def check_search_ablations(engine):
         on['plan']['focus'] = 0
         assert stable(off) == stable(on), params
 
+    # Test the late gate with synthetic FEN only. Identical geometry at
+    # different move numbers, clocks, colors and requested widths.
+    board = 'rn1ak4/4a4/9/p1p1p1p1p/9/9/P1P1P1P1P/9/4A4/4KA1NR'
+    flip = '/'.join(reversed(board.swapcase().split('/')))
+    hits = 0
+    for side, layout, ply in [('w', board, 160), ('b', flip, 161)]:
+        pos = f'fen {layout} {side} - - 24 81'
+        off = probe(0, 12, 2, pos)
+        on = probe(256, 12, 2, pos)
+        counts = on['reserve']
+        assert (counts['active'], counts['ply'], counts['majors']) == (1, ply, 4)
+        hits += counts['hits']
+        # No option or ucinewgame between the two calls.
+        engine.send('position ' + pos)
+        engine.send('go depth 12')
+        assert stable(on) == stable(parse_search(engine.until('bestmove'), 12, 2))
+        assert stable(off) == stable(probe(0, 12, 2, pos))
+    assert hits > 0
+    lone = probe(256, 8, 2, f'fen {board} w - - 24 81', 'g3g4')
+    assert len(lone['pv']) == 1 and not lone['reserve']['active']
+    rich = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR'
+    for width, pos in [(2, f'fen {flip} b - - 24 80'), (2, f'fen {board} w - - 23 81'),
+                       (2, f'fen {rich} w - - 24 81'), (1, f'fen {board} w - - 24 81'),
+                       (4, f'fen {board} w - - 24 81')]:
+        off, on = probe(0, 8, width, pos), probe(256, 8, width, pos)
+        counts = on.pop('reserve')
+        assert counts['active'] == counts['hits'] == counts['units'] == 0
+        on['plan']['focus'] = 0
+        assert stable(on) == stable(off)
+    engine.configure(LabFocus=0)
+
 
 def check_agreement(engine):
     from .uci import check_plan
@@ -381,7 +412,7 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck, practical, rival ordering, quiet threats, PV agreement and horizon checks OK')
+              'tension, root recheck, practical, rival ordering, quiet threats, late reserve, PV agreement and horizon checks OK')
 
 
 if __name__ == '__main__':

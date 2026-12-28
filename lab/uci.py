@@ -16,6 +16,7 @@ OPPORTUNITY_FIELDS = {'ring', 'escort'}
 RIVAL_FIELDS = {'eligible', 'tested'}
 AGREEMENT_FIELDS = {'base', 'limit', 'prior', 'blocked'}
 THREAT_FIELDS = {'eligible', 'restored', 'forks'}
+RESERVE_FIELDS = {'ply', 'majors', 'active', 'hits', 'units'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -102,6 +103,7 @@ def parse_search(lines, depth, multi):
     previous = {}
     agreement = None
     threat = None
+    reserve = None
     plan = None
     opportunity = None
     rival = None
@@ -109,6 +111,9 @@ def parse_search(lines, depth, multi):
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-reserve '):
+            reserve = _integer_trace(line, reserve, RESERVE_FIELDS, 'reserve')
+            continue
         if line.startswith('info string lab-threat '):
             threat = _integer_trace(line, threat, THREAT_FIELDS, 'threat')
             continue
@@ -191,6 +196,8 @@ def parse_search(lines, depth, multi):
         result['rival'] = rival
     if threat is not None:
         result['threat'] = threat
+    if reserve is not None:
+        result['reserve'] = reserve
     if agreement is not None:
         result['agreement'] = agreement
         result['previous'] = [previous[i] for i in sorted(previous)]
@@ -245,9 +252,27 @@ def check_agreement(line):
         raise ValueError(err)
 
 
+def check_reserve(line):
+    data = line.get('reserve')
+    clock, tension = line.get('natural_clock'), line.get('tension')
+    if (not isinstance(data, dict) or data.keys() != RESERVE_FIELDS
+            or any(type(n) is not int or n < 0 for n in data.values())
+            or data['majors'] > 12 or line.get('trace') and str(data['majors']) != line['trace'].get('majors')
+            or not isinstance(clock, dict) or clock.get('enabled') not in (0, 1)
+            or not isinstance(tension, dict) or tension.get('enabled') not in (0, 1)):
+        raise ValueError('Missing or inconsistent reserve trace')
+    check_natural_clock(line, clock.get('enabled'))
+    check_tension(line, tension.get('enabled'))
+    active = (line['multi'] == len(line['pv']) == 2 and data['ply'] >= 160 and data['majors'] <= 4
+              and clock['enabled'] == tension['enabled'] == 1 and min(clock['count'], clock['other']) >= 24)
+    if (data['active'] != int(active) or not active and data['hits']
+            or not data['hits'] <= data['units'] <= 24 * data['hits']):
+        raise ValueError('Unexpected reserve activation or cost')
+
+
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 255 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 511 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -284,6 +309,10 @@ def check_plan(line, pressure, focus):
             raise ValueError('Unexpected quiet threat restoration')
     elif 'threat' in line:
         raise ValueError('Inactive quiet threat restoration')
+    if focus & 256:
+        check_reserve(line)
+    elif 'reserve' in line:
+        raise ValueError('Inactive reserve')
     if focus & 64 and line.get('trace') is not None:
         check_agreement(line)
     elif 'agreement' in line or 'previous' in line:

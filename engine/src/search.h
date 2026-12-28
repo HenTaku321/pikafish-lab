@@ -363,6 +363,10 @@ class Worker {
         bool active = false;
         u64 eligible = 0, restored = 0, forks = 0;
     } labThreat{};
+    struct {
+        int ply = 0, majors = 0, pieces = 0;
+        u64 hits = 0, units = 0;
+    } labReserve{};
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {

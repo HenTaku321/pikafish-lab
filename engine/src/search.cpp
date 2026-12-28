@@ -225,6 +225,17 @@ void Search::Worker::start_searching() {
     labRing = labEscort = 0;
     labRival = {};
     labThreat = {};
+    labReserve = {};
+    if (labFocus & 256)
+    {
+        labReserve.ply    = rootPos.game_ply();
+        labReserve.majors = Lab::major_count(rootPos);
+        if (rootPos.uses_lab_natural_clock() && rootPos.uses_lab_tension()
+            && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+            && labReserve.ply >= 160 && labReserve.majors <= 4
+            && std::min(rootPos.lab_natural_count(WHITE), rootPos.lab_natural_count(BLACK)) >= 24)
+            labReserve.pieces = popcount(rootPos.pieces());
+    }
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -314,6 +325,12 @@ void Search::Worker::start_searching() {
         sync_cout << "info string lab-threat eligible=" << bestThread->labThreat.eligible
                   << " restored=" << bestThread->labThreat.restored
                   << " forks=" << bestThread->labThreat.forks << sync_endl;
+    if (bestThread->labFocus & 256)
+        sync_cout << "info string lab-reserve ply=" << bestThread->labReserve.ply
+                  << " majors=" << bestThread->labReserve.majors
+                  << " active=" << int(bestThread->labReserve.pieces != 0)
+                  << " hits=" << bestThread->labReserve.hits
+                  << " units=" << bestThread->labReserve.units << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -2187,6 +2204,17 @@ Value Search::Worker::evaluate(const Position& pos) {
             extra = escorted_pawn(pos, root) * weight / 120;
             labEscort += extra != 0;
         }
+    }
+    // At a late, sparse root with a long capture-free run, prefer retaining
+    // that run in otherwise balanced lines. Only captures remove material in
+    // Xiangqi, so this detects a reset by either player in this variation.
+    // No history walk, path-dependent TT keys, or changes to terminal scores.
+    if (labReserve.pieces && std::abs(value) < 120 && popcount(pos.pieces()) < labReserve.pieces)
+    {
+        const int cost = (120 - std::abs(value) + 4) / 5;
+        extra -= cost;
+        ++labReserve.hits;
+        labReserve.units += cost;
     }
     if (balance <= 0)
         return value + sign * extra;

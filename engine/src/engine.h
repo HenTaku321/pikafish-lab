@@ -123,6 +123,7 @@ class Engine {
 
     Position     pos;
     StateListPtr states;
+    bool         labReserveDirty = false;
 
     OptionsMap                                        options;
     ThreadPool                                        threads;
