@@ -367,6 +367,11 @@ class Worker {
         int ply = 0, majors = 0, pieces = 0;
         u64 hits = 0, units = 0;
     } labReserve{};
+    struct {
+        int  material[COLOR_NB]{}, rooks[COLOR_NB]{}, knights[COLOR_NB]{}, cannons[COLOR_NB]{};
+        bool active = false;
+        u64  hits = 0, saturated = 0, units = 0;
+    } labTrade{};
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {

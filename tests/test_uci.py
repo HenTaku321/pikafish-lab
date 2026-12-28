@@ -4,6 +4,35 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_trade_requires_saturated_roots_and_bounded_real_costs(self):
+        msg = 'info string lab-trade red=5596 black=5596 active=1 hits=3 saturated=2 units=96'
+        lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
+                 'info depth 17 multipv 2 score cp 7 nodes 99 pv h0g2',
+                 'info string lab policy=1 majors=12',
+                 'info string lab-tension enabled=1',
+                 'info string lab-plan pressure=48 focus=512 defenses=0 order_nodes=0 progress=0',
+                 'bestmove b0c2']
+        active = parse_search([msg, *lines], 17, 2)
+        check_plan(active, 48, 512)
+        for item in (msg + ' red=5596', msg[:-1] + 'x'):
+            with self.assertRaisesRegex(ValueError, 'trade'):
+                parse_search([item, *lines], 17, 2)
+        with self.assertRaisesRegex(ValueError, 'trade'):
+            parse_search([msg, msg, *lines], 17, 2)
+        off = dict(active, trade=dict(active['trade'], active=0, hits=0, saturated=0, units=0))
+        changes = [dict(tension=dict(enabled=0)),dict(multi=4),dict(pv=active['pv'][:1])]
+        for patch in changes:
+            check_plan(dict(off, **patch), 48, 512)
+        check_plan(dict(off, trade=dict(off['trade'], red=2986), trace={'majors':'10'}), 48, 512)
+        for bad in [off, parse_search(lines, 17, 2), *(dict(active, **v) for v in changes),
+                    *(dict(active, trade=dict(active['trade'], **v)) for v in
+                      [dict(red=5595),dict(black=4291),dict(active=True),dict(hits=0),
+                       dict(units=97),dict(units=2),dict(saturated=4),dict(hits=-1)])]:
+            with self.assertRaisesRegex(ValueError, 'trade'):
+                check_plan(bad, 48, 512)
+        with self.assertRaisesRegex(ValueError, 'Inactive'):
+            check_plan(dict(active, plan=dict(active['plan'], focus=0)), 48, 0)
+
     def test_reserve_recomputes_root_gate_and_bounded_cost(self):
         msg = 'info string lab-reserve ply=160 majors=4 active=1 hits=3 units=72'
         lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',

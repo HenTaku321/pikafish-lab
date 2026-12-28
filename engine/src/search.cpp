@@ -58,6 +58,7 @@ namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
+constexpr Value LAB_TENSION_FULL = 3 * KnightValue;
 constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
 
 // Return 2 for a fork, 1 for a lower-value attacker gaining contact, 0 otherwise.
@@ -236,6 +237,21 @@ void Search::Worker::start_searching() {
             && std::min(rootPos.lab_natural_count(WHITE), rootPos.lab_natural_count(BLACK)) >= 24)
             labReserve.pieces = popcount(rootPos.pieces());
     }
+    labTrade = {};
+    if (labFocus & 512)
+    {
+        for (Color c : {WHITE, BLACK})
+        {
+            labTrade.material[c] = rootPos.major_material(c);
+            labTrade.rooks[c]    = rootPos.count<ROOK>(c);
+            labTrade.knights[c]  = rootPos.count<KNIGHT>(c);
+            labTrade.cannons[c]  = rootPos.count<CANNON>(c);
+        }
+        labTrade.active = rootPos.uses_lab_tension() && int(options["MultiPV"]) == 2
+                       && rootMoves.size() >= 2
+                       && std::min(labTrade.material[WHITE], labTrade.material[BLACK])
+                            >= RookValue + LAB_TENSION_FULL;
+    }
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -331,6 +347,13 @@ void Search::Worker::start_searching() {
                   << " active=" << int(bestThread->labReserve.pieces != 0)
                   << " hits=" << bestThread->labReserve.hits
                   << " units=" << bestThread->labReserve.units << sync_endl;
+    if (bestThread->labFocus & 512)
+        sync_cout << "info string lab-trade red=" << bestThread->labTrade.material[WHITE]
+                  << " black=" << bestThread->labTrade.material[BLACK]
+                  << " active=" << int(bestThread->labTrade.active)
+                  << " hits=" << bestThread->labTrade.hits
+                  << " saturated=" << bestThread->labTrade.saturated
+                  << " units=" << bestThread->labTrade.units << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -2181,7 +2204,7 @@ Value Search::Worker::evaluate(const Position& pos) {
     // A small root-side preference for keeping attacking options on both sides.
     // Fade out for clearly better/worse positions, or if either side has at most
     // a rook's worth of attacking material. Terminal values never use this term.
-    constexpr Value Fade = 240, MaxBonus = 96, FullMaterial = 3 * KnightValue;
+    constexpr Value Fade = 240, MaxBonus = 96, FullMaterial = LAB_TENSION_FULL;
     const Color root = pos.lab_tension_side();
     const int sign = pos.side_to_move() == root ? 1 : -1;
     const Value balance = Fade - std::abs(value);
@@ -2222,6 +2245,28 @@ Value Search::Worker::evaluate(const Position& pos) {
     const Value material = std::clamp(std::min(pos.major_material(WHITE), pos.major_material(BLACK))
                                        - RookValue, 0, FullMaterial);
     const Value bonus = MaxBonus * material * balance / (FullMaterial * Fade);
+    // At a rich root the ordinary tension bonus can stay saturated through a
+    // mutual liquidation. Cap only its material factor, and only after each
+    // side lost at least one major of the SAME type. Neither an isolated
+    // capture nor an exchange of unlike pieces is sufficient. Multiple pairs
+    // do not stack, and the normal taper takes over below the new cap.
+    constexpr Value TradeCap = 2 * KnightValue;
+    if (labTrade.active && material > TradeCap
+        && pos.major_material(WHITE) < labTrade.material[WHITE]
+        && pos.major_material(BLACK) < labTrade.material[BLACK]
+        && ((pos.count<ROOK>(WHITE) < labTrade.rooks[WHITE]
+             && pos.count<ROOK>(BLACK) < labTrade.rooks[BLACK])
+            || (pos.count<KNIGHT>(WHITE) < labTrade.knights[WHITE]
+                && pos.count<KNIGHT>(BLACK) < labTrade.knights[BLACK])
+            || (pos.count<CANNON>(WHITE) < labTrade.cannons[WHITE]
+                && pos.count<CANNON>(BLACK) < labTrade.cannons[BLACK])))
+    {
+        const Value cost = bonus - MaxBonus * TradeCap * balance / (FullMaterial * Fade);
+        extra -= cost;
+        labTrade.hits += cost != 0;
+        labTrade.saturated += cost != 0 && material == FullMaterial;
+        labTrade.units += cost;
+    }
     return value + sign * (bonus + extra);
 }
 

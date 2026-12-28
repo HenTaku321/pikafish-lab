@@ -270,6 +270,26 @@ def check_search_ablations(engine):
         assert counts['active'] == counts['hits'] == counts['units'] == 0
         on['plan']['focus'] = 0
         assert stable(on) == stable(off)
+    # Check both colors and repeated bare go at a saturated root. One-sided
+    # material depletion, restricted lists and wider searches must be inert.
+    for side in ('w', 'b'):
+        pos = f'fen {rich} {side} - - 0 7'
+        off, on = probe(0, 12, 2, pos), probe(512, 12, 2, pos)
+        counts = on['trade']
+        assert counts['red'] == counts['black'] == 5596
+        assert counts['active'] and counts['saturated'] and counts['units'], counts
+        assert off['pv'][0]['n'] != on['pv'][0]['n']
+        engine.send('position ' + pos)
+        engine.send('go depth 12')
+        assert stable(on) == stable(parse_search(engine.until('bestmove'), 12, 2))
+        assert stable(off) == stable(probe(0, 12, 2, pos))
+    depleted = 'fen 1nbakabn1/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 7'
+    for params in [(8, 1), (8, 4), (8, 2, 'startpos', 'b0c2'), (8, 2, depleted), (8, 2, sparse)]:
+        off, on = probe(0, *params), probe(512, *params)
+        counts = on.pop('trade')
+        assert counts['active'] == counts['hits'] == counts['units'] == 0
+        on['plan']['focus'] = 0
+        assert stable(on) == stable(off), params
     engine.configure(LabFocus=0)
 
 
@@ -412,7 +432,8 @@ def check(binary, net):
             else:
                 raise AssertionError('Bad weights accepted')
         print('UCI, legal masks, dual-side C++/NumPy logits, seeded search, root depth, draw clock, '
-              'tension, root recheck, practical, rival ordering, quiet threats, late reserve, PV agreement and horizon checks OK')
+              'tension, root recheck, practical, rival ordering, quiet threats, late reserve, matched trades, '
+              'PV agreement and horizon checks OK')
 
 
 if __name__ == '__main__':

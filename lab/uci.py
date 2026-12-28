@@ -17,6 +17,9 @@ RIVAL_FIELDS = {'eligible', 'tested'}
 AGREEMENT_FIELDS = {'base', 'limit', 'prior', 'blocked'}
 THREAT_FIELDS = {'eligible', 'restored', 'forks'}
 RESERVE_FIELDS = {'ply', 'majors', 'active', 'hits', 'units'}
+TRADE_FIELDS = {'red', 'black', 'active', 'hits', 'saturated', 'units'}
+MAJOR_COUNTS = {1305*r + 720*n + 773*c: r+n+c
+                for r in range(3) for n in range(3) for c in range(3)}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -104,6 +107,7 @@ def parse_search(lines, depth, multi):
     agreement = None
     threat = None
     reserve = None
+    trade = None
     plan = None
     opportunity = None
     rival = None
@@ -111,6 +115,9 @@ def parse_search(lines, depth, multi):
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-trade '):
+            trade = _integer_trace(line, trade, TRADE_FIELDS, 'trade')
+            continue
         if line.startswith('info string lab-reserve '):
             reserve = _integer_trace(line, reserve, RESERVE_FIELDS, 'reserve')
             continue
@@ -198,6 +205,8 @@ def parse_search(lines, depth, multi):
         result['threat'] = threat
     if reserve is not None:
         result['reserve'] = reserve
+    if trade is not None:
+        result['trade'] = trade
     if agreement is not None:
         result['agreement'] = agreement
         result['previous'] = [previous[i] for i in sorted(previous)]
@@ -270,9 +279,27 @@ def check_reserve(line):
         raise ValueError('Unexpected reserve activation or cost')
 
 
+def check_trade(line):
+    data = line.get('trade')
+    tension = line.get('tension')
+    if (not isinstance(data, dict) or data.keys() != TRADE_FIELDS
+            or any(type(n) is not int or n < 0 for n in data.values())
+            or data['red'] not in MAJOR_COUNTS or data['black'] not in MAJOR_COUNTS
+            or not isinstance(tension, dict) or tension.get('enabled') not in (0, 1)):
+        raise ValueError('Missing or inconsistent trade trace')
+    check_tension(line, tension['enabled'])
+    count = MAJOR_COUNTS[data['red']] + MAJOR_COUNTS[data['black']]
+    active = (line['multi'] == len(line['pv']) == 2 and tension['enabled'] == 1
+              and min(data['red'], data['black']) >= 1305 + 3 * 720)
+    if (line.get('trace') and line['trace'].get('majors') != str(count)
+            or data['active'] != int(active) or not active and data['hits']
+            or data['saturated'] > data['hits'] or not data['hits'] <= data['units'] <= 32 * data['hits']):
+        raise ValueError('Unexpected trade gate or cost')
+
+
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 511 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 1023 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -313,6 +340,10 @@ def check_plan(line, pressure, focus):
         check_reserve(line)
     elif 'reserve' in line:
         raise ValueError('Inactive reserve')
+    if focus & 512:
+        check_trade(line)
+    elif 'trade' in line:
+        raise ValueError('Inactive trade')
     if focus & 64 and line.get('trace') is not None:
         check_agreement(line)
     elif 'agreement' in line or 'previous' in line:
