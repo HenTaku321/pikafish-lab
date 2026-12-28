@@ -35,7 +35,7 @@ def candidates(rows):
     return colors
 
 
-def sample(path):
+def snapshot(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         rows = db.execute('SELECT hash,moves,result,part,source FROM games ORDER BY rowid LIMIT 1800').fetchall()
     if len(rows) != 1800 or fingerprint(rows) != CORPUS or len({r[0] for r in rows}) != 1800:
@@ -46,7 +46,11 @@ def sample(path):
                 or part != collect.split(key) or len(hist) < 20 or key != collect.game_hash(hist)
                 or not all(uci.ICCS.fullmatch(m) for m in hist)):
             raise ValueError('Invalid game snapshot')
-    return candidates(rows)
+    return rows
+
+
+def sample(path):
+    return candidates(snapshot(path))
 
 
 def select(colors, ask):

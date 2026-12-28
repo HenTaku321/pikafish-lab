@@ -5,6 +5,9 @@ command=("$GITHUB_WORKSPACE/driver/cloud/runner.py" "$1")
 case "$1" in
   preflight|batch1|batch2) root="$GITHUB_WORKSPACE/frozen";;
   paired) root="$GITHUB_WORKSPACE/driver";;
+  tension-v4)
+    root="$GITHUB_WORKSPACE/driver"
+    command=(-m cloud.tension_v4 play "$2");;
   mid-v3)
     root="$GITHUB_WORKSPACE/driver"
     command=(-m cloud.mid_v3 play "$2");;

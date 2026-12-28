@@ -42,7 +42,7 @@ def stages(turns, result):
                 mate_turns=sum(t['mate'] is not None for t in turns))
 
 
-def timeline(game, prefix, lookup):
+def timeline(game, prefix, lookup, *, policy_at=None):
     hist = game['hist']
     if hist[:len(prefix)] != prefix:
         raise ValueError('Changed trajectory prefix')
@@ -56,7 +56,7 @@ def timeline(game, prefix, lookup):
         v2.advance(board, move)
     for i in range(len(prefix), len(hist), 2):
         line = lookup(hist[:i])
-        trace_pick(line, BASE)
+        trace_pick(line, BASE if policy_at is None else policy_at(i))
         pv = line['pv']
         top = pv[0]['pv'][0]
         mode, recorded_top, actual = choices.get(i, ('pv1', top, top))

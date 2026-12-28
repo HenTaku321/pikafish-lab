@@ -14,9 +14,10 @@ case "${1:-}" in
   cloud-replay) shift; set -- cloud_replay "$@";;
   paired-pilot) shift; set -- paired_pilot "$@";;
   mid-prepare) shift; set -- mid_v3 "$@";;
+  tension-prepare) shift; set -- tension_v4 "$@";;
   mid-review) shift; set -- mid_review "$@";;
   collect|train|arena|campaign|continuation|screen|check|smoke) ;;
-  *) echo 'Usage: ./run [--background] {check|collect|train|arena|campaign|continuation|screen|paired-pilot|mid-review|mid-prepare|cloud-replay|smoke|status|stop} [options]' >&2; exit 2;;
+  *) echo 'Usage: ./run [--background] {check|collect|train|arena|campaign|continuation|screen|paired-pilot|mid-review|mid-prepare|tension-prepare|cloud-replay|smoke|status|stop} [options]' >&2; exit 2;;
 esac
 exec systemd-run --user --unit=pikafish-lab --collect "${opts[@]}" --working-directory="$root" \
   -p CPUQuota=100% -p MemoryHigh=1G -p MemoryMax=1536M -p MemorySwapMax=0 \

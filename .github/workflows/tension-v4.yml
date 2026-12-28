@@ -1,0 +1,178 @@
+name: Late tension switch v4
+run-name: Tension-v4 / ${{ github.ref_name }}
+on:
+  push:
+    branches: [tension-v4]
+    tags: ['lab-tension-v4-32', 'lab-tension-v4-resume-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: diagnostic-v1
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    defaults:
+      run:
+        working-directory: driver
+        shell: bash
+    env:
+      GH_PROMPT_DISABLED: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: driver
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a first attempt in an isolated directory
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          echo "LAB_STATE=$RUNNER_TEMP/lab-state" >> "$GITHUB_ENV"
+      - name: Frozen B, referee and anonymous input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash cloud/setup.sh mid-v3
+          gh release download lab-inputs-v4 --pattern prefixes-v4.json --dir "$LAB_STATE"
+      - name: Check all starts, baseline, switch, post-capture latch and reset
+        run: bash cloud/limit.sh tension-v4 check
+      - name: Validate tag or restore interrupted state
+        id: restore
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m cloud.tension_v4 restore
+      - name: Freeze all 32 starts
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh tension-v4 0
+          python3 -B -m cloud.tension_v4 seal starts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: starts
+          path: ${{ runner.temp }}/lab-state/starts.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 01-04
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh tension-v4 4
+          python3 -B -m cloud.tension_v4 seal trio04
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: trio04
+          path: ${{ runner.temp }}/lab-state/trio04.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 05-08
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh tension-v4 8
+          python3 -B -m cloud.tension_v4 seal trio08
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: trio08
+          path: ${{ runner.temp }}/lab-state/trio08.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 09-12
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh tension-v4 12
+          python3 -B -m cloud.tension_v4 seal trio12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: trio12
+          path: ${{ runner.temp }}/lab-state/trio12.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 13-16
+        id: gate
+        if: github.ref_type == 'tag'
+        run: |
+          bash cloud/limit.sh tension-v4 16
+          python3 -B -m cloud.tension_v4 seal trio16
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: trio16
+          path: ${{ runner.temp }}/lab-state/trio16.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 17-20
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh tension-v4 20
+          python3 -B -m cloud.tension_v4 seal trio20
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: trio20
+          path: ${{ runner.temp }}/lab-state/trio20.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 21-24
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh tension-v4 24
+          python3 -B -m cloud.tension_v4 seal trio24
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: trio24
+          path: ${{ runner.temp }}/lab-state/trio24.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 25-28
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh tension-v4 28
+          python3 -B -m cloud.tension_v4 seal trio28
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: trio28
+          path: ${{ runner.temp }}/lab-state/trio28.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify and complete triples 29-32
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        run: |
+          bash cloud/limit.sh tension-v4 32
+          python3 -B -m cloud.tension_v4 seal trio32
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag' && steps.gate.outputs.advance == 'true'
+        with:
+          name: trio32
+          path: ${{ runner.temp }}/lab-state/trio32.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish only a fully replayed screen
+        if: github.ref_type == 'tag'
+        run: python3 -B -m cloud.tension_v4 seal result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref_type == 'tag'
+        with:
+          name: result
+          path: ${{ runner.temp }}/lab-state/result.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve interrupted progress
+        if: failure() && steps.restore.outcome == 'success'
+        id: save
+        run: python3 -B -m cloud.tension_v4 seal interrupted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure() && steps.save.outcome == 'success'
+        with:
+          name: interrupted
+          path: ${{ runner.temp }}/lab-state/interrupted.tar.gz
+          if-no-files-found: error
+          retention-days: 30
