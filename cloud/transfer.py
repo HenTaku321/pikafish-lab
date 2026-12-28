@@ -127,17 +127,21 @@ def restore():
     kind, run, part, expected = TAG.fullmatch(os.environ['GITHUB_REF_NAME']).groups()
     sha = os.environ['GITHUB_SHA']
     run_info(run, sha, kind)
-    if kind == 'screen' and not part:
-        name = f'handoff-{run}.tar.gz'
-        gh('release', 'download', 'lab-inputs-v1', '--pattern', name, '--dir', str(STATE))
-    elif kind == 'resume' and part:
-        name = part + '.tar.gz'
-        gh('run', 'download', run, '--name', part, '--dir', str(STATE))
-    else:
-        raise ValueError('Bad checkpoint tag')
-    if digest(STATE / name) != expected:
-        raise ValueError('Changed checkpoint')
-    unpack(STATE / name, STATE / 'diagnostics', sha, run if kind == 'screen' else None)
+    # A resumed job may seal a new checkpoint under the same stage name.
+    # Keep the downloaded archive out of the outgoing artifact directory.
+    with tempfile.TemporaryDirectory(dir=STATE) as incoming:
+        if kind == 'screen' and not part:
+            name = f'handoff-{run}.tar.gz'
+            gh('release', 'download', 'lab-inputs-v1', '--pattern', name, '--dir', incoming)
+        elif kind == 'resume' and part:
+            name = part + '.tar.gz'
+            gh('run', 'download', run, '--name', part, '--dir', incoming)
+        else:
+            raise ValueError('Bad checkpoint tag')
+        path = Path(incoming) / name
+        if digest(path) != expected:
+            raise ValueError('Changed checkpoint')
+        unpack(path, STATE / 'diagnostics', sha, run if kind == 'screen' else None)
 
 
 def seal(part):

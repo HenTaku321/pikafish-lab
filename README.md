@@ -6,7 +6,8 @@ See [GPLv3](engine/Copying.txt), [authors](engine/AUTHORS) and the [upstream not
 Modifications are in the Git history following the source import. Publish source and license with binaries.
 
 Only GitHub Actions builds the engine. The matching NNUE is external; its checksum is pinned in the workflow.
-No game corpus, neural weights, accounts or local match records are distributed. Human game source:
+The diagnostic prerelease contains frozen human weights, anonymized move prefixes and diagnostic records,
+not the game database, accounts or formal match sets. Human game source:
 [Xiangqi.com Game Database](https://play.xiangqi.com/game-database), for authorized research use only.
 
 ## 构建和运行
@@ -19,7 +20,7 @@ No game corpus, neural weights, accounts or local match records are distributed.
   下载器检查远端和本地提交、工作流、产物及校验和。运行时还要有对应 NNUE（见 lab/paths.py）。
 - 运行环境：Linux x86-64 AVX2、systemd 用户会话、cgroup v2、Python 3.11+、NumPy、gh。
   轻量测试：`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 nice -n 15 ionice -c 3 python3 -B -m unittest discover -s tests -v`。
-  公共 CI 只用合成样本和 UCI 冒烟测试。私有赛场依赖不随源码提供。
+  Linux UCI 只做合成测试和 UCI 冒烟测试。独立诊断工作流使用下述公开输入包，不发布正式赛场。
 - 工作目录为仓库根。每个阶段都通过 `./run` 启动，数据写到仓库外的 `../output/pikafish-lab/`。
   单一服务共用 1 核 CPU 配额、1 GiB 内存软限、1.5 GiB 硬限、禁止交换，nice 15、空闲 I/O。
   可用内存不足 2 GiB 时终止当前工作进程，回到 3 GiB 后从断点重启。磁盘剩余小于 30 GiB 时停止。
@@ -262,3 +263,49 @@ LabPractical（--practical）0 关闭；1 按两着走后对方安全应手差�
 首个通过百局并复盘一致的 B 组才可预约盲测，预约后禁止新试验。只有主集和盲测均合格且完整复盘一致，
 才在私有状态目录 delivery/<version>/ 生成含 NNUE、真人权重、源码来源、校验和及报告的本地交付包。
 run-b 是锁定参数的 UCI 入口，普通裸引擎不是交付预设；正式比赛和复盘请始终使用原赛场。
+
+### 云端诊断与本机交接（v1）
+
+仅限已冻结的 practical-v1。原 main 保持 34a8150，另一个工作树为 paired-pilot-v1。
+不回写本机运行目录，不改编译工作流。用 gh 在分支工作树执行命令。不要同时在本机和云端续跑。
+
+- 输入：cloud/pack.py 只提取两套 policy.lab、最小指标、两批 32 个起点、20 条对照搜索、
+  原训练分区确定的 128 个历史前缀、裁判源码和依赖、固定对手及对应源码和许可。
+  发布前检查 tar 清单和 SHA-256；不上传完整数据库、账号、原包配置、正式百局或盲测题库。
+  发布目标为 lab-inputs-v1 预发布，输入名 inputs-v1.tar.gz，摘要固定在 cloud/setup.sh。
+  原始引擎来自两次已成功的 Linux UCI 工件，过期或摘要不一致就停止，不重新编译或替换。
+- 分支推送只做预检：GitHub hosted Ubuntu 24.04，原始二进制、Dart VM、NNUE 和裁判校验后，
+  验证全部起点及 20 次实搜（仅忽略计时）。不推进小测。搜索和复盘在隔离网络的 systemd 服务中运行，
+  单核，内存软限 1 GiB、硬限 1.5 GiB，禁止交换。云端临时盘启动门槛为 2 GiB，不改本机 30 GiB 保留线。
+- 仅预检成功且确定交接时，在主工作树执行 ./run stop，等待服务退出并保留 STOP。
+  回到相同提交的分支工作树，执行以下一次性交接。快照只包括本轮小测记录和通过 SQLite 读取的
+  moves 表（包括已提交的 WAL），先核对局数及摘要，决不能直接复制正在使用的数据库文件。
+
+~~~sh
+# preflight 是本次成功的分支预检运行编号；以下步骤不要对已交接的实验重复执行。
+python3 -B cloud/transfer.py snapshot "$preflight"
+file="../output/pikafish-lab/cloud-v1/handoff-$preflight.tar.gz"
+sha=$(sha256sum "$file" | cut -d' ' -f1)
+gh release upload lab-inputs-v1 "$file"
+git push origin "HEAD:refs/tags/lab-screen-v1-$preflight-$sha"
+~~~
+
+- 标签绑定同一驱动提交、预检与交接包摘要。云端重新预检，复算已完成局，缺缓存或记录不符即停。
+  复用原实验键，另记 transport.json 中的真实云端软件指纹和本机包配置摘要。云端不重选题，
+  不训练、不晋级。两批筛选有入围者就等本机正式验收；只有确认无入围者才执行配对续弈，
+  最多 8 对、16 盘，独立缓存。工作流成功只表示执行和复盘完成，不表示棋力达标。
+- Artifacts 保留 30 天，依次为 batch1、screen、result。失败后先检查日志，不能点击 Re-run jobs。
+  核实没有别的工作进程、没有盲测预约，且有涵盖所有已完成局的最新断点，才可使用原提交推送标签
+  lab-resume-v1-失败运行编号-工件名-内部tar.gz的64位SHA256。外层 zip 摘要不是内层摘要。
+  若配对阶段中断且无该阶段最新完整断点，暂停核对预算，不从旧批次重跑。
+- 查看和取回：将 run_id 设为成功的标签运行编号。仅在云端全部结束后手动归档本轮 STOP，
+  保留原断点。复盘使用本机的完整原始选点流程、两套权重、裁判与原训练分区，只读搜索缓存。
+  缺少任一项则停止。结果在状态目录 cloud-v1/运行编号/diagnostics/，不会覆盖本机 48 局等历史记录。
+
+~~~sh
+gh run view "$run_id" --json status,conclusion,jobs
+python3 -B cloud/fetch.py "$run_id"
+state=../output/pikafish-lab
+mv -n "$state/STOP" "$state/STOP.cloud-$run_id"
+./run cloud-replay "$run_id"
+~~~
