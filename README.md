@@ -415,3 +415,18 @@ LabNearEqualCp：B 恒为 6；B3 在当前盘面双方车马炮合计 >4 时为 
    `./run cloud-replay --tension-v4 RUN_ID`。从原语料重建起点、核对 ZIP 并只读复盘。
    报告在 `cloud-v4/RUN_ID/tension-v4/report.md`，外层 audit.log 要有 `Tension-v4 replay verified`。
    两批均过且本机验证成功才写 candidate.json，不启动训练、正式百局或盲测。
+
+## v5 优势兑现诊断（仅本机旧缓存）
+
+在独立工作树执行 `./run conversion-review`。先确认用户服务空闲、没有盲测预约；按前述方式仅在本次受限命令
+期间临时移走 STOP，退出后立即恢复。无需安装新引擎，也不访问网络、语料库、正式赛或盲测对局。
+
+- 只认本机原裁判复盘成功的 v3（52233259663）、v4（52245289000）两个原始 ZIP。校验回执、包摘要、
+  本地成功日志及逐盘结果。临时解包后以只读方式按实际顺序重建双方搜索，包括扩线和弱子例外评分。
+  缓存缺失即失败，不回退到真实搜索。未比赛的第二批只检查起点隔离，不计分。
+- 复用原先连续两次 ≥40 cp 建立、≤15 cp 回落的定义。正值 mate +N 单独比较剩余己方手数；
+  预测应手取实际走出的候选线。去重时要求起点、截至应手的全部走法及预期应手均相同。
+- 状态目录 cloud-v5/review-v3-v4/ 下的 trajectories.json、summary.json、report.md 分别是逐手轨迹、
+  指标与中文报告。verified.json 封存三份文件的 SHA-256。重跑会重新从 ZIP 还原并比对，不覆盖已封存的差异。
+  成功标记为 Conversion-v5 review verified。报告中的 B5 只检查原 B 何时首次满足条件，不模拟之后的走法，
+  也不触发新对局。
