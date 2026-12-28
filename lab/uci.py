@@ -11,6 +11,7 @@ ROOT_RECHECK_FIELDS = {'enabled', 'first', 'second', 'raised', 'nodes'}
 NATURAL_CLOCK_FIELDS = {'enabled', 'count', 'other'}
 TENSION_FIELDS = {'enabled'}
 PRACTICAL_FIELDS = {'mode', 'restored'}
+PLAN_FIELDS = {'pressure', 'focus', 'defenses', 'order_nodes', 'progress'}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
 
 
@@ -94,10 +95,14 @@ def _integer_trace(line, previous, fields, name):
 
 def parse_search(lines, depth, multi):
     rows = {}
+    plan = None
     trace = None
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-plan '):
+            plan = _integer_trace(line, plan, PLAN_FIELDS, 'plan')
+            continue
         if line.startswith('info string lab-practical '):
             practical = _integer_trace(line, practical, PRACTICAL_FIELDS, 'practical')
             continue
@@ -152,6 +157,8 @@ def parse_search(lines, depth, multi):
             or len(set(v['pv'][0] for v in pv)) != len(pv) or best not in {v['pv'][0] for v in pv}):
         raise ValueError('Missing or inconsistent UCI lines')
     result = dict(best=best, dep=depth, multi=multi, pv=pv, trace=trace)
+    if plan is not None:
+        result['plan'] = plan
     if practical is not None:
         result['practical'] = practical
     if root_depth is not None:
@@ -167,6 +174,16 @@ def parse_search(lines, depth, multi):
     if quiet_checks is not None:
         result['quiet_checks'] = quiet_checks
     return result
+
+
+def check_plan(line, pressure, focus):
+    record = line.get('plan')
+    if (not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+            or not all(type(v) is int and v >= 0 for v in record.values())
+            or record['pressure'] != pressure or record['focus'] != focus
+            or any(record[k] and not (focus & bit)
+                   for bit, k in ((1, 'defenses'), (2, 'order_nodes'), (4, 'progress')))):
+        raise ValueError('Unexpected engine pressure or search focus')
 
 
 def check_root_depth(line, full):

@@ -109,6 +109,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
 
     options.add("UCI_ShowWDL", Option(false));
     options.add("LabPressure", Option(24, 0, 96));
+    options.add("LabFocus", Option(0, 0, 7, [this](const Option&) -> std::optional<std::string> {
+        search_clear();
+        return std::nullopt;
+    }));
     options.add("LabInitiative", Option(0, 0, 2));
     options.add("LabFullRootDepth", Option(0, 0, 1));
     options.add("LabRootRecheck", Option(0, 0, 1));

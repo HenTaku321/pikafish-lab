@@ -243,6 +243,13 @@ def check(binary, net):
                 (v['pv'], v.get('cp'), v.get('mate')) for v in control['pv']]
             check_root_verification(engine)
             check_practical(engine)
+            from .uci import check_plan
+            for mask in (0, 1, 2, 4, 7, 0):
+                pressure = 72 if mask else 48
+                engine.configure(LabFocus=mask, LabPressure=pressure, LabPractical=0, MultiPV=2)
+                probe = search(engine, [], 9)
+                check_plan(probe, pressure, mask)
+                assert bool(probe['plan']['order_nodes']) == bool(mask & 2)
             f.write_bytes(b'invalid')
             try:
                 engine.configure(LabPolicyFile=f)

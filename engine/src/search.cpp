@@ -196,6 +196,8 @@ void Search::Worker::start_searching() {
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labRestored = 0;
+    labFocus = int(options["LabFocus"]);
+    labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
@@ -270,6 +272,10 @@ void Search::Worker::start_searching() {
               << " count=" << rootPos.lab_natural_count(rootPos.side_to_move())
               << " other=" << rootPos.lab_natural_count(~rootPos.side_to_move()) << sync_endl;
     sync_cout << "info string lab-tension enabled=" << int(rootPos.uses_lab_tension()) << sync_endl;
+    sync_cout << "info string lab-plan pressure=" << int(options["LabPressure"])
+              << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
+              << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
+              << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -1122,8 +1128,11 @@ moves_loop:  // When in check, search starts here
       (ss - 4)->continuationHistory, (ss - 5)->continuationHistory, (ss - 6)->continuationHistory};
 
 
+    const bool orderAttack = (labFocus & 2) && PvNode && !ss->inCheck && ss->ply <= 4
+                          && ss->ply % 2 == 0 && depth >= 5 && Lab::major_count(pos) > 4;
+    labOrderNodes += orderAttack;
     MovePicker mp(pos, ttData.move, depth, &mainHistory, &lowPlyHistory, &captureHistory, contHist,
-                  &sharedHistory, ss->ply);
+                  &sharedHistory, ss->ply, false, orderAttack);
 
     value = bestValue;
 
@@ -1399,6 +1408,21 @@ moves_loop:  // When in check, search starts here
             {
                 ++d;
                 ++labRestored;
+            }
+            // Restore at most one reduced ply. No additional root search or score bonus.
+            if (labFocus && PvNode && depth >= 5 && ss->ply <= 5 && d < newDepth && !capture)
+            {
+                if ((labFocus & 1) && ss->ply % 2 == 1 && (givesCheck || ss->inCheck))
+                {
+                    ++d;
+                    ++labDefenses;
+                }
+                if ((labFocus & 4) && ss->ply % 2 == 0 && !ss->inCheck
+                    && Lab::major_count(pos) <= 4 && (type_of(movedPiece) == PAWN || givesCheck))
+                {
+                    ++d;
+                    ++labProgress;
+                }
             }
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);

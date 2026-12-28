@@ -161,7 +161,8 @@ MovePicker::MovePicker(const Position&              p,
                        const PieceToHistory**       ch,
                        const SharedHistories*       sh,
                        int                          pl,
-                       bool                         qsChecks) :
+                       bool                         qsChecks,
+                       bool                         attack) :
     pos(p),
     mainHistory(mh),
     lowPlyHistory(lph),
@@ -171,7 +172,8 @@ MovePicker::MovePicker(const Position&              p,
     ttMove(ttm),
     depth(d),
     ply(pl),
-    qsearchQuietChecks(qsChecks) {
+    qsearchQuietChecks(qsChecks),
+    orderAttack(attack) {
 
     assert(!qsChecks || (depth == DEPTH_QS && !pos.checkers()));
 
@@ -259,6 +261,17 @@ ExtMove* MovePicker::score(const MoveList<Type>& ml) {
 
             if (ply < LOW_PLY_HISTORY_SIZE)
                 value += 8 * (*lowPlyHistory)[ply][m.raw()] / (1 + ply);
+
+            // Ordering only: try safe approaches before the history tail.
+            if (orderAttack && (pt == KNIGHT || pt == ROOK || pt == CANNON || pt == PAWN)
+                && (HalfBB[~us] & to) && !(threatByLesser[pt] & to))
+            {
+                const Square king = pos.king_square(~us);
+                const int before = distance<File>(king, from) + distance<Rank>(king, from);
+                const int after  = distance<File>(king, to) + distance<Rank>(king, to);
+                if (after < before && after <= 4 && pos.see_ge(m, 0))
+                    value += 6144;
+            }
 
             m.value = value;
         }

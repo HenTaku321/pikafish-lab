@@ -1,9 +1,13 @@
 name: Linux UCI
 on: workflow_dispatch
+concurrency:
+  group: diagnostic-v1
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   engine:
+    if: github.event.repository.visibility == 'public' && github.run_attempt == '1' && github.ref == 'refs/heads/longterm'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -43,3 +47,4 @@ jobs:
           name: pikafish-lab-linux-avx2-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+          retention-days: 7

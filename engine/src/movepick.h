@@ -47,7 +47,8 @@ class MovePicker {
                const PieceToHistory**,
                const SharedHistories*,
                int,
-               bool qsearchQuietChecks = false);
+               bool qsearchQuietChecks = false,
+               bool orderAttack = false);
     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
     Move next_move();
     void skip_quiet_moves();
@@ -72,6 +73,7 @@ class MovePicker {
     int                          ply;
     bool                         skipQuiets = false;
     bool                         qsearchQuietChecks = false;
+    bool                         orderAttack = false;
     ExtMove                      moves[MAX_MOVES];
 };
 

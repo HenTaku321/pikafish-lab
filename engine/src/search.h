@@ -351,6 +351,8 @@ class Worker {
 
     Value optimism[COLOR_NB];
     int   labInitiative = 0;
+    int   labFocus = 0;
+    u64   labDefenses = 0, labProgress = 0, labOrderNodes = 0;
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {
