@@ -61,6 +61,14 @@ constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed cent
 constexpr Value LAB_TENSION_FULL = 3 * KnightValue;
 constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
 
+// The two moves come from a completed principal variation. A quiet first
+// move vacates one square and can itself be captured on its destination.
+bool early_capture(const Position& pos, const RootPVMoves& pv) {
+    const Square reply = pv[1].to_sq();
+    return pos.capture(pv[0]) || reply == pv[0].to_sq()
+        || (reply != pv[0].from_sq() && !pos.empty(reply));
+}
+
 // Return 2 for a fork, 1 for a lower-value attacker gaining contact, 0 otherwise.
 // This is a quiet, legal move on the parent. Occupancy must change for horse
 // legs, cannon screens and rook rays. A continuing attack alone is not new.
@@ -497,6 +505,35 @@ bool Search::Worker::iterative_deepening() {
             labRival.leader     = rootMoves[0].previousPV[0];
             labRival.challenger = rootMoves[1].previousPV[0];
             ++labRival.eligible;
+        }
+
+        // Once, BEFORE the final iteration: when only the previous leader
+        // expects an immediate capture, search its close maneuvering rival
+        // first. Move the whole record with its PV, score and history. The
+        // ordinary two searches and their final score ordering are untouched.
+        if (finalIteration && (labFocus & 2048))
+        {
+            const int majors = Lab::major_count(rootPos);
+            int first = -1, second = -1;
+            if (keepRootDepth && rootDepth >= 8 && int(options["MultiPV"]) == 2 && multiPV == 2
+                && majors >= 9 && !rootMoves[0].is_inexact() && !rootMoves[1].is_inexact()
+                && !is_decisive(rootMoves[0].previousScore) && !is_decisive(rootMoves[1].previousScore)
+                && rootMoves[0].previousPV.size() >= 2 && rootMoves[1].previousPV.size() >= 2)
+            {
+                const int top = UCIEngine::to_cp(rootMoves[0].previousScore, rootPos);
+                const int gap = top - UCIEngine::to_cp(rootMoves[1].previousScore, rootPos);
+                if (-15 <= top && top < 40 && 0 <= gap && gap <= 6)
+                {
+                    first  = early_capture(rootPos, rootMoves[0].previousPV);
+                    second = early_capture(rootPos, rootMoves[1].previousPV);
+                }
+            }
+            const bool switched = first == 1 && second == 0;
+            if (switched)
+                std::swap(rootMoves[0], rootMoves[1]);
+            if (mainThread)
+                sync_cout << "info string lab-maneuver majors=" << majors << " first=" << first
+                          << " second=" << second << " switched=" << int(switched) << sync_endl;
         }
 
         if (!threads.increaseDepth)

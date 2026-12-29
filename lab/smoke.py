@@ -316,6 +316,45 @@ def check_search_ablations(engine):
         assert counts['active'] == counts['hits'] == counts['units'] == 0
         on['plan']['focus'] = 0
         assert stable(on) == stable(off), params
+
+    for params in [(7,), (8, 1), (8, 4), (8, 2, sparse), (8, 2, 'startpos', 'b0c2'),
+                   (8, 4, 'startpos', restricted)]:
+        off, on = probe(0, *params), probe(2048, *params)
+        data = on.pop('maneuver')
+        assert data['first'] == data['second'] == -1 and not data['switched']
+        on['plan']['focus'] = 0
+        assert stable(off) == stable(on)
+
+    # Synthetic pawn contact. Independently play both previous prefixes on a
+    # copy, including captures on squares vacated or occupied by the first move.
+    switched = False
+    for file in 'cegai':
+        contact = f'{file}3{file}4 {file}6{file}5'
+        for extra in ['', ' b0c2', ' h2e2', ' h0g2 b9c7', ' b2e2 h9g7']:
+            pos = 'startpos moves ' + contact + extra
+            for depth in (8, 9, 10, 11, 12):
+                on = probe(2048, depth, 2, pos)
+                data = on['maneuver']
+                if data['first'] != -1:
+                    for field, prior in zip(('first', 'second'), data['prior'], strict=True):
+                        b = model.initial()
+                        for m in (contact + extra).split():
+                            model.advance(b, m)
+                        before = len(b)
+                        for m in prior['pv']:
+                            model.advance(b, m)
+                        assert data[field] == int(len(b) < before)
+                if data['switched']:
+                    off = probe(0, depth, 2, pos)
+                    assert stable(on) == stable(probe(2048, depth, 2, pos))
+                    assert on['pv'][0]['n'] != off['pv'][0]['n']
+                    switched = True
+                    break
+            if switched:
+                break
+        if switched:
+            break
+    assert switched, 'No synthetic maneuver swap'
     engine.configure(LabFocus=0)
 
 

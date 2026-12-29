@@ -19,6 +19,7 @@ THREAT_FIELDS = {'eligible', 'restored', 'forks'}
 RESERVE_FIELDS = {'ply', 'majors', 'active', 'hits', 'units'}
 TRADE_FIELDS = {'red', 'black', 'active', 'hits', 'saturated', 'units'}
 BREACH_FIELDS = {'red', 'black', 'majors', 'attackers', 'active', 'hits', 'units'}
+MANEUVER_FIELDS = {'majors', 'first', 'second', 'switched'}
 MAJOR_COUNTS = {1305*r + 720*n + 773*c: r+n+c
                 for r in range(3) for n in range(3) for c in range(3)}
 QUIET_CHECKS_FIELDS = {'enabled', 'searched', 'cutoffs'}
@@ -105,6 +106,8 @@ def _integer_trace(line, previous, fields, name):
 def parse_search(lines, depth, multi):
     rows = {}
     previous = {}
+    prefixes = {}
+    maneuver = None
     agreement = None
     threat = None
     reserve = None
@@ -117,6 +120,14 @@ def parse_search(lines, depth, multi):
     root_depth = root_lmr = root_recheck = natural_clock = tension = quiet_checks = practical = None
     best = None
     for line in lines:
+        if line.startswith('info string lab-maneuver '):
+            if rows:
+                raise ValueError('Late maneuver trace')
+            maneuver = _integer_trace(line, maneuver, MANEUVER_FIELDS, 'maneuver')
+            # Snapshot before the last search. A later aspiration retry can
+            # emit another depth-1 line for a not-yet-updated second PV.
+            maneuver['prior'] = [prefixes[i] for i in sorted(prefixes)]
+            continue
         if line.startswith('info string lab-breach '):
             breach = _integer_trace(line, breach, BREACH_FIELDS, 'breach')
             continue
@@ -190,6 +201,7 @@ def parse_search(lines, depth, multi):
         if iteration != depth:
             if i in (1, 2) and moves and ICCS.fullmatch(moves[0]) and kind in ('cp', 'mate'):
                 previous[i] = [moves[0], int(words[pos+1]) if kind == 'cp' else None]
+                prefixes[i] = dict(cp=previous[i][1], pv=moves[:2])
             continue
         if kind not in ('cp', 'mate') or not moves or not all(ICCS.fullmatch(m) for m in moves):
             raise ValueError('Bad UCI variation')
@@ -214,6 +226,8 @@ def parse_search(lines, depth, multi):
         result['trade'] = trade
     if breach is not None:
         result['breach'] = breach
+    if maneuver is not None:
+        result['maneuver'] = maneuver
     if agreement is not None:
         result['agreement'] = agreement
         result['previous'] = [previous[i] for i in sorted(previous)]
@@ -322,9 +336,35 @@ def check_breach(line):
         raise ValueError('Unexpected breach gate or reward')
 
 
+def check_maneuver(line):
+    data = line.get('maneuver')
+    depth = line.get('root_depth')
+    if (not isinstance(data, dict) or data.keys() != MANEUVER_FIELDS | {'prior'}
+            or any(type(data[k]) is not int for k in MANEUVER_FIELDS)
+            or not isinstance(depth, dict) or depth.get('full') not in (0, 1)
+            or not 0 <= data['majors'] <= 12 or not isinstance(data['prior'], list)
+            or line.get('trace') and line['trace'].get('majors') != str(data['majors'])):
+        raise ValueError('Missing or inconsistent maneuver trace')
+    pair = data['prior']
+    expected = len(line['pv']) if line['multi'] == 2 and line['dep'] > 1 else 0
+    if (len(pair) != expected or any(not isinstance(r, dict) or r.keys() != {'pv', 'cp'}
+            or r['cp'] is not None and type(r['cp']) is not int
+            or not isinstance(r['pv'], list) or not 1 <= len(r['pv']) <= 2
+            or not all(isinstance(m, str) and ICCS.fullmatch(m) for m in r['pv']) for r in pair)
+            or len({r['pv'][0] for r in pair}) != expected):
+        raise ValueError('Invalid maneuver prior lines')
+    active = (line['dep'] >= 8 and depth['full'] == 1 and data['majors'] >= 9
+              and len(pair) == 2 and all(r['cp'] is not None and len(r['pv']) == 2 for r in pair)
+              and -15 <= pair[0]['cp'] < 40 and 0 <= pair[0]['cp'] - pair[1]['cp'] <= 6)
+    flags = data['first'], data['second']
+    if (any(v not in ((0, 1) if active else (-1,)) for v in flags)
+            or data['switched'] != int(flags == (1, 0))):
+        raise ValueError('Wrong maneuver window or order')
+
+
 def check_plan(line, pressure, focus):
     record = line.get('plan')
-    if (type(focus) is not int or not 0 <= focus <= 2047 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
+    if (type(focus) is not int or not 0 <= focus <= 4095 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
             or record['pressure'] != pressure or record['focus'] != focus
             or any(record[k] and not (focus & bit)
@@ -373,6 +413,10 @@ def check_plan(line, pressure, focus):
         check_breach(line)
     elif 'breach' in line:
         raise ValueError('Inactive breach')
+    if focus & 2048:
+        check_maneuver(line)
+    elif 'maneuver' in line:
+        raise ValueError('Inactive maneuver ordering')
     if focus & 64 and line.get('trace') is not None:
         check_agreement(line)
     elif 'agreement' in line or 'previous' in line:

@@ -4,6 +4,45 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_maneuver_precedes_last_search_and_uses_completed_previous_pair(self):
+        prior = ['info depth 16 multipv 1 score cp 39 pv b2b9 a9b9',
+                 'info depth 16 multipv 2 score cp 33 pv b0c2 b9c7']
+        msg = 'info string lab-maneuver majors=9 first=1 second=0 switched=1'
+        lines = ['info depth 17 multipv 1 score cp 45 pv h0g2',
+                 'info depth 16 multipv 2 score cp 0 pv h2e2 h9g7',
+                 'info depth 17 multipv 2 score cp 40 pv b0c2',
+                 'info string lab policy=1 majors=9',
+                 'info string lab-plan pressure=48 focus=2048 defenses=0 order_nodes=0 progress=0',
+                 'info string lab-root-depth target=17 min=17 lines=2 attempts=2 full=1',
+                 'bestmove h0g2']
+        on = parse_search([*prior, msg, *lines], 17, 2)
+        check_plan(on, 48, 2048)
+        data = on['maneuver']
+        self.assertEqual(data['prior'][1], dict(cp=33, pv=['b0c2', 'b9c7']))
+        for bad in [prior + [msg, msg], prior + [msg + ' first=1'], prior + [msg[:-1]+'x'],
+                    prior + [lines[0], msg]]:
+            with self.assertRaisesRegex(ValueError, 'maneuver'):
+                parse_search([*bad, *lines], 17, 2)
+        for bad in [parse_search([*prior, *lines], 17, 2), dict(on, multi=4), dict(on, dep=7),
+                    dict(on, root_depth={'full': 0}), dict(on, trace={'majors':'8'}),
+                    *(dict(on, maneuver=dict(data, **change)) for change in
+                      [dict(switched=True), dict(switched=0), dict(first=0), dict(second=1),
+                       dict(first=-1), dict(majors=8), dict(prior=[]), dict(prior=[data['prior'][0]] * 2)])]:
+            with self.assertRaisesRegex(ValueError, 'maneuver'):
+                check_plan(bad, 48, 2048)
+        with self.assertRaisesRegex(ValueError, 'Inactive'):
+            check_plan(dict(on, plan=dict(on['plan'], focus=0)), 48, 0)
+        for first, second, active in [(-15, -21, True), (-16, -20, False), (40, 39, False),
+                                      (7, 0, False), (0, 0, True), (None, 30, False), (3, None, False)]:
+            pair = [dict(r, cp=cp) for r, cp in zip(data['prior'], (first, second))]
+            for x, y in ([(0,0), (0,1), (1,0), (1,1)] if active else [(-1, -1)]):
+                record = dict(data, prior=pair, first=x, second=y, switched=int((x,y) == (1,0)))
+                check_plan(dict(on, maneuver=record), 48, 2048)
+        for seq in (prior[:1], [prior[0], prior[1].replace('pv ', 'upperbound pv ')],
+                    [prior[0], prior[1].replace('b9c7', 'x9x7')]):
+            with self.assertRaisesRegex(ValueError, 'maneuver'):
+                check_plan(parse_search([*seq, msg, *lines], 17, 2), 48, 2048)
+
     def test_breach_requires_intact_palaces_and_sufficient_attackers(self):
         msg = 'info string lab-breach red=4 black=4 majors=5 attackers=3 active=1 hits=3 units=96'
         lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
