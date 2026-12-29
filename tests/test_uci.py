@@ -5,8 +5,8 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 class UciTests(unittest.TestCase):
     def test_maneuver_precedes_last_search_and_uses_completed_previous_pair(self):
-        prior = ['info depth 16 multipv 1 score cp 39 pv b2b9 a9b9',
-                 'info depth 16 multipv 2 score cp 33 pv b0c2 b9c7']
+        prior = ['info depth 16 multipv 1 score cp 39 nodes 84 pv b2b9 a9b9',
+                 'info depth 16 multipv 2 score cp 33 nodes 84 pv b0c2 b9c7']
         msg = 'info string lab-maneuver majors=9 first=1 second=0 switched=1'
         lines = ['info depth 17 multipv 1 score cp 45 pv h0g2',
                  'info depth 16 multipv 2 score cp 0 pv h2e2 h9g7',
@@ -20,7 +20,8 @@ class UciTests(unittest.TestCase):
         data = on['maneuver']
         self.assertEqual(data['prior'][1], dict(cp=33, pv=['b0c2', 'b9c7']))
         for bad in [prior + [msg, msg], prior + [msg + ' first=1'], prior + [msg[:-1]+'x'],
-                    prior + [lines[0], msg]]:
+                    prior + [lines[0], msg], prior + ['info depth 17 currmove b2b9', msg],
+                    prior + [lines[0].replace(' pv ', ' lowerbound pv '), msg]]:
             with self.assertRaisesRegex(ValueError, 'maneuver'):
                 parse_search([*bad, *lines], 17, 2)
         for bad in [parse_search([*prior, *lines], 17, 2), dict(on, multi=4), dict(on, dep=7),
@@ -154,7 +155,7 @@ class UciTests(unittest.TestCase):
 
     def test_agreement_matches_by_move_with_independent_previous_iteration(self):
         def parse(older, prior, veto, *, width=2, majors=8, base=1, limit=6, extra=()):
-            pv = [f'info depth 16 multipv {i} score {value} pv {move}'
+            pv = [f'info depth 16 multipv {i} score {value} nodes 84 pv {move}'
                   for i, (value, move) in enumerate(older, 1)]
             return parse_search([*pv, 'info depth 17 multipv 1 score cp 7 pv b0c2',
                                  'info depth 17 multipv 2 score cp 5 pv h0g2',
@@ -183,6 +184,57 @@ class UciTests(unittest.TestCase):
                 check_plan(dict(line, trace=dict(line['trace'], **{field:value})), 48, 64)
         with self.assertRaisesRegex(ValueError, 'agreement'):
             check_plan(dict(line, plan=dict(line['plan'], focus=0)), 48, 0)
+
+    def test_agreement_ignores_stale_pv2_inside_last_iteration(self):
+        prior = ['info depth 16 multipv 1 score cp 10 nodes 9001000 pv b0c2',
+                 'info depth 16 multipv 2 score cp 4 nodes 9001000 pv h0g2']
+        late = 'info depth 16 multipv 2 score cp 10 nodes 10100000 pv b0c2'
+        final = ['info depth 17 multipv 1 score cp 9 nodes 10300000 pv b0c2',
+                 'info depth 17 multipv 2 score cp 8 nodes 10300000 pv h0g2',
+                 'info string lab-agreement base=1 limit=6 prior=6 blocked=0',
+                 'info string lab policy=1 eligible=1 majors=9 pick=0 p2=0',
+                 'info string lab-plan pressure=48 focus=64 defenses=0 order_nodes=0 progress=0',
+                 'bestmove b0c2']
+        for start in ('info depth 17 multipv 1 score cp 8 nodes 10100000 pv h0g2',
+                      'info depth 17 currmove h0g2 currmovenumber 1',
+                      'info depth  17 currmove h0g2 currmovenumber 1',
+                      'info depth 17 multipv 1 score cp 8 lowerbound nodes 10100000 pv h0g2'):
+            with self.subTest(start=start):
+                parsed = parse_search([*prior, start, late, *final], 17, 2)
+                self.assertEqual(parsed['previous'], [['b0c2', 10], ['h0g2', 4]])
+                check_plan(parsed, 48, 64)
+                missing = parse_search([prior[0], start, prior[1], *final], 17, 2)
+                with self.assertRaisesRegex(ValueError, 'agreement'):
+                    check_plan(missing, 48, 64)
+
+    def test_previous_iteration_is_one_ordered_exact_broadcast(self):
+        first = 'info depth 16 multipv 1 score cp 9 nodes 100 pv b0c2 b9c7'
+        second = 'info depth 16 multipv 2 score cp 4 nodes 100 pv h0g2 h9g7'
+        pair = [first, second]
+        def check(prior, focus, count=2):
+            report = 'info string lab-maneuver majors=9 first=0 second=0 switched=0'
+            if count == 1:
+                report = report.replace('first=0 second=0', 'first=-1 second=-1')
+            seq = prior + ([report] if focus == 2048 else [])
+            seq += ['info depth 17 multipv 1 score cp 9 nodes 180 pv b0c2',
+                    'info depth 17 multipv 2 score cp 6 nodes 180 pv h0g2'][:count]
+            if focus == 64:
+                seq.append('info string lab-agreement base=1 limit=6 prior=5 blocked=0')
+            seq += [f'info string lab policy=1 majors=9 eligible={int(count == 2)} pick=0 p2=0',
+                    f'info string lab-plan pressure=48 focus={focus} defenses=0 order_nodes=0 progress=0',
+                    f'info string lab-root-depth target=17 min=17 lines={count} attempts={count} full=1',
+                    'bestmove b0c2']
+            check_plan(parse_search(iter(seq), 17, 2), 48, focus)
+        check([first], 2048, 1)
+        for focus, error in ((64, 'agreement'), (2048, 'maneuver')):
+            check([first.replace('100', '88'), first, 'info depth 16 currmove h0g2', second], focus)
+            for bad in (pair[::-1], pair + [first], pair + [second],
+                        pair + [first, second.replace('nodes', 'lowerbound nodes')],
+                        pair + [first, second.split(' pv')[0]],
+                        [first, second.replace('100', '101')], [first, second.replace('nodes 100 ', '')],
+                        [first, second.replace('nodes', 'nodes 100 nodes')]):
+                with self.subTest(focus=focus, bad=bad), self.assertRaisesRegex(ValueError, error):
+                    check(bad, focus)
 
     def test_previous_iteration_rival_trace(self):
         data = ['info depth 17 multipv 1 score cp 7 pv b0c2',

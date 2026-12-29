@@ -103,10 +103,36 @@ def _integer_trace(line, previous, fields, name):
     raise ValueError(f'Malformed or duplicate {name} trace')
 
 
+def _prior_variations(messages, count):
+    """Read one complete broadcast or leave the dependent check without evidence."""
+    if len(messages) < count:
+        return []
+    nodes, pair = None, []
+    try:
+        for i, words in enumerate(messages[-count:], 1):
+            if (any(words.count(k) != 1 for k in ('multipv', 'nodes', 'score', 'pv'))
+                    or 'lowerbound' in words or 'upperbound' in words
+                    or words[words.index('multipv') + 1] != str(i)):
+                return []
+            mark = int(words[words.index('nodes') + 1])
+            pos = words.index('score') + 1
+            kind, value = words[pos], int(words[pos + 1])
+            start = words.index('pv') + 1
+            moves = words[start:start + 2]
+            if (mark <= 0 or nodes not in (None, mark) or kind not in ('cp', 'mate')
+                    or not moves or not ICCS.fullmatch(moves[0])):
+                return []
+            nodes = mark
+            pair.append(dict(cp=value if kind == 'cp' else None, pv=moves))
+    except (ValueError, IndexError):
+        return []
+    return pair
+
+
 def parse_search(lines, depth, multi):
     rows = {}
-    previous = {}
-    prefixes = {}
+    previous = []
+    final_started = False
     maneuver = None
     agreement = None
     threat = None
@@ -121,12 +147,10 @@ def parse_search(lines, depth, multi):
     best = None
     for line in lines:
         if line.startswith('info string lab-maneuver '):
-            if rows:
+            if final_started:
                 raise ValueError('Late maneuver trace')
             maneuver = _integer_trace(line, maneuver, MANEUVER_FIELDS, 'maneuver')
-            # Snapshot before the last search. A later aspiration retry can
-            # emit another depth-1 line for a not-yet-updated second PV.
-            maneuver['prior'] = [prefixes[i] for i in sorted(prefixes)]
+            final_started = True
             continue
         if line.startswith('info string lab-breach '):
             breach = _integer_trace(line, breach, BREACH_FIELDS, 'breach')
@@ -187,22 +211,24 @@ def parse_search(lines, depth, multi):
         if not line.startswith('info depth '):
             continue
         words = line.split()
-        if 'score' not in words or 'pv' not in words or 'lowerbound' in words or 'upperbound' in words:
-            continue
         def num(name, default):
             return int(words[words.index(name) + 1]) if name in words else default
         iteration = num('depth', -1)
-        if iteration != depth and not (multi == 2 and iteration == depth-1):
+        if iteration != depth:
+            # Keep bounds and incomplete rows too: they must not be silently
+            # replaced by a matching rank from an older broadcast.
+            if multi == 2 and not final_started and iteration == depth-1 and 'currmove' not in words:
+                previous.append(words)
+            continue
+        # Even a currmove or bound can mark the start of the last iteration.
+        # Its partial PV update may print the old score of a *different* PV2.
+        final_started = True
+        if 'score' not in words or 'pv' not in words or 'lowerbound' in words or 'upperbound' in words:
             continue
         i = num('multipv', 1)
         pos = words.index('score') + 1
         kind = words[pos]
         moves = words[words.index('pv') + 1:][:8]
-        if iteration != depth:
-            if i in (1, 2) and moves and ICCS.fullmatch(moves[0]) and kind in ('cp', 'mate'):
-                previous[i] = [moves[0], int(words[pos+1]) if kind == 'cp' else None]
-                prefixes[i] = dict(cp=previous[i][1], pv=moves[:2])
-            continue
         if kind not in ('cp', 'mate') or not moves or not all(ICCS.fullmatch(m) for m in moves):
             raise ValueError('Bad UCI variation')
         rows[i] = dict(d=depth, i=i, n=num('nodes', 0), t=num('time', 0), pv=moves,
@@ -226,11 +252,14 @@ def parse_search(lines, depth, multi):
         result['trade'] = trade
     if breach is not None:
         result['breach'] = breach
+    if maneuver is not None or agreement is not None:
+        prior = _prior_variations(previous, len(pv))
     if maneuver is not None:
+        maneuver['prior'] = prior
         result['maneuver'] = maneuver
     if agreement is not None:
         result['agreement'] = agreement
-        result['previous'] = [previous[i] for i in sorted(previous)]
+        result['previous'] = [[row['pv'][0], row['cp']] for row in prior]
     if practical is not None:
         result['practical'] = practical
     if root_depth is not None:
@@ -490,7 +519,7 @@ def check_quiet_checks(line, enabled):
     return record
 
 
-def search(engine, history, depth, multi=2):
+def search(engine, history, depth, multi=2, *, capture=None):
     if not all(ICCS.fullmatch(m) for m in history):
         raise ValueError('Invalid history')
     engine.configure(MultiPV=multi)
@@ -499,4 +528,8 @@ def search(engine, history, depth, multi=2):
     list(engine.until('readyok'))
     engine.send('position startpos' + (' moves ' + ' '.join(history) if history else ''))
     engine.send(f'go depth {int(depth)}')
-    return parse_search(engine.until('bestmove'), depth, multi)
+    lines = engine.until('bestmove')
+    if capture is not None:
+        capture.extend(lines)
+        lines = capture
+    return parse_search(lines, depth, multi)
