@@ -372,6 +372,11 @@ class Worker {
         bool active = false;
         u64  hits = 0, saturated = 0, units = 0;
     } labTrade{};
+    struct {
+        int  guards[COLOR_NB]{}, majors = 0, attackers = 0;
+        bool active = false;
+        u64  hits = 0, units = 0;
+    } labBreach{};
     bool  labEndgame = false;
     u64   labRestored = 0;
     struct {

@@ -252,6 +252,17 @@ void Search::Worker::start_searching() {
                        && std::min(labTrade.material[WHITE], labTrade.material[BLACK])
                             >= RookValue + LAB_TENSION_FULL;
     }
+    labBreach = {};
+    if (labFocus & 1024)
+    {
+        for (Color c : {WHITE, BLACK})
+            labBreach.guards[c] = rootPos.count<ADVISOR>(c) + rootPos.count<BISHOP>(c);
+        labBreach.majors    = Lab::major_count(rootPos);
+        labBreach.attackers = popcount(rootPos.pieces(rootPos.side_to_move(), ROOK, KNIGHT, CANNON));
+        labBreach.active = rootPos.uses_lab_tension() && int(options["MultiPV"]) == 2
+                        && rootMoves.size() >= 2 && labBreach.majors > 4 && labBreach.attackers >= 3
+                        && labBreach.guards[WHITE] == 4 && labBreach.guards[BLACK] == 4;
+    }
     labDefenses = labProgress = labOrderNodes = 0;
 
     // Non-main threads go directly to iterative_deepening()
@@ -354,6 +365,14 @@ void Search::Worker::start_searching() {
                   << " hits=" << bestThread->labTrade.hits
                   << " saturated=" << bestThread->labTrade.saturated
                   << " units=" << bestThread->labTrade.units << sync_endl;
+    if (bestThread->labFocus & 1024)
+        sync_cout << "info string lab-breach red=" << bestThread->labBreach.guards[WHITE]
+                  << " black=" << bestThread->labBreach.guards[BLACK]
+                  << " majors=" << bestThread->labBreach.majors
+                  << " attackers=" << bestThread->labBreach.attackers
+                  << " active=" << int(bestThread->labBreach.active)
+                  << " hits=" << bestThread->labBreach.hits
+                  << " units=" << bestThread->labBreach.units << sync_endl;
     sync_cout << "info string lab-practical mode=" << int(options["LabPractical"])
               << " restored=" << bestThread->labRestored << sync_endl;
     sync_cout << "info string lab-quiet-checks enabled=" << int(bestThread->labQuietChecks.enabled)
@@ -2241,6 +2260,19 @@ Value Search::Worker::evaluate(const Position& pos) {
     }
     if (balance <= 0)
         return value + sign * extra;
+
+    // Reward the first unilateral breach of an initially intact palace.
+    // Keep our own shell and enough major pieces to exploit the opening.
+    // Neither repeated guard captures nor a mutual exchange earn extra units.
+    if (labBreach.active && pos.count<ADVISOR>(~root) + pos.count<BISHOP>(~root) < 4
+        && pos.count<ADVISOR>(root) + pos.count<BISHOP>(root) == 4 && Lab::major_count(pos) > 4
+        && popcount(pos.pieces(root, ROOK, KNIGHT, CANNON)) >= 3)
+    {
+        const Value reward = 32 * balance / Fade;
+        extra += reward;
+        labBreach.hits += reward != 0;
+        labBreach.units += reward;
+    }
 
     const Value material = std::clamp(std::min(pos.major_material(WHITE), pos.major_material(BLACK))
                                        - RookValue, 0, FullMaterial);

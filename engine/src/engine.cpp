@@ -109,7 +109,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
 
     options.add("UCI_ShowWDL", Option(false));
     options.add("LabPressure", Option(24, 0, 96));
-    options.add("LabFocus", Option(0, 0, 1023, [this](const Option&) -> std::optional<std::string> {
+    options.add("LabFocus", Option(0, 0, 2047, [this](const Option&) -> std::optional<std::string> {
         search_clear();
         return std::nullopt;
     }));
@@ -165,12 +165,12 @@ void Engine::go(Search::LimitsType& limits) {
     assert(limits.perft == 0);
     verify_network();
 
-    // Both reserve and matched trades depend on root material. The tournament
+    // Reserve, matched trades and palace breaches depend on root material. The tournament
     // already sends ucinewgame each turn. Also isolate consecutive bare go
     // requests in standalone UCI without perturbing any position keys.
     if (labRootEvalDirty)
         search_clear();
-    labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512)) != 0;
+    labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0;
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }

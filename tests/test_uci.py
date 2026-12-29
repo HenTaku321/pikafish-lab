@@ -4,6 +4,35 @@ from lab.uci import (check_natural_clock, check_plan, check_quiet_checks, check_
 
 
 class UciTests(unittest.TestCase):
+    def test_breach_requires_intact_palaces_and_sufficient_attackers(self):
+        msg = 'info string lab-breach red=4 black=4 majors=5 attackers=3 active=1 hits=3 units=96'
+        lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
+                 'info depth 17 multipv 2 score cp 7 nodes 99 pv h0g2',
+                 'info string lab policy=1 majors=5', 'info string lab-tension enabled=1',
+                 'info string lab-plan pressure=48 focus=1024 defenses=0 order_nodes=0 progress=0',
+                 'bestmove b0c2']
+        on = parse_search([msg, *lines], 17, 2)
+        check_plan(on, 48, 1024)
+        for bad in ([msg, msg], [msg + ' red=4'], [msg[:-1] + 'x']):
+            with self.assertRaisesRegex(ValueError, 'breach'):
+                parse_search([*bad, *lines], 17, 2)
+        idle = dict(on['breach'], hits=0, units=0)
+        check_plan(dict(on, breach=idle), 48, 1024)
+        off = dict(idle, active=0)
+        for change in (dict(multi=4), dict(pv=on['pv'][:1]), dict(tension={'enabled':0})):
+            check_plan(dict(on, breach=off, **change), 48, 1024)
+        for change in (dict(red=3), dict(black=3), dict(attackers=2), dict(majors=4)):
+            data = dict(off, **change)
+            check_plan(dict(on, breach=data, trace={'majors':str(data['majors'])}), 48, 1024)
+        for bad in (parse_search(lines, 17, 2), dict(on, multi=4), dict(on, trace={'majors':'6'}),
+                    *(dict(on, breach=dict(on['breach'], **change)) for change in
+                      [dict(majors=10), dict(attackers=7), dict(attackers=2), dict(black=5),
+                       dict(red=3), dict(active=True), dict(hits=0), dict(units=97), dict(units=2)])):
+            with self.assertRaisesRegex(ValueError, 'breach'):
+                check_plan(bad, 48, 1024)
+        with self.assertRaisesRegex(ValueError, 'Inactive'):
+            check_plan(dict(on, plan=dict(on['plan'], focus=0)), 48, 0)
+
     def test_trade_requires_saturated_roots_and_bounded_real_costs(self):
         msg = 'info string lab-trade red=5596 black=5596 active=1 hits=3 saturated=2 units=96'
         lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',

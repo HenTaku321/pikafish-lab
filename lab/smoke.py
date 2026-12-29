@@ -290,6 +290,32 @@ def check_search_ablations(engine):
         assert counts['active'] == counts['hits'] == counts['units'] == 0
         on['plan']['focus'] = 0
         assert stable(on) == stable(off), params
+
+    # A palace breach is a change relative to an intact root. Verify both
+    # colors, independent repeated searches and the exact inactive boundaries.
+    hits = changed = 0
+    for side in ('w', 'b'):
+        pos = f'fen {rich} {side} - - 0 7'
+        off, on = probe(0, 14, 2, pos), probe(1024, 14, 2, pos)
+        counts = on['breach']
+        assert (counts['red'], counts['black'], counts['attackers'], counts['majors']) == (4, 4, 6, 12)
+        assert counts['active']
+        hits += counts['hits']
+        changed += off['pv'][0]['n'] != on['pv'][0]['n']
+        engine.send('position ' + pos)
+        engine.send('go depth 14')
+        assert stable(on) == stable(parse_search(engine.until('bestmove'), 14, 2))
+        assert stable(off) == stable(probe(0, 14, 2, pos))
+    assert hits and changed, (hits, changed)
+    damaged = 'fen rn1akabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 7'
+    two = 'fen rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/9/9/R1BAKAB1R w - - 0 7'
+    four = 'fen r1bakab2/9/9/p1p1p1p1p/9/9/P1P1P1P1P/9/9/RNBAKAB1R w - - 0 7'
+    for params in [(8, 1), (8, 4), (8, 2, 'startpos', 'b0c2'), (8, 2, damaged), (8, 2, two), (8, 2, four)]:
+        off, on = probe(0, *params), probe(1024, *params)
+        counts = on.pop('breach')
+        assert counts['active'] == counts['hits'] == counts['units'] == 0
+        on['plan']['focus'] = 0
+        assert stable(on) == stable(off), params
     engine.configure(LabFocus=0)
 
 
