@@ -153,6 +153,36 @@ class UciTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Inactive'):
             check_plan(dict(active, plan=dict(active['plan'], focus=0)), 48, 0)
 
+    def test_open_contact_is_independent_and_counts_actual_reductions(self):
+        lines = ['info depth 17 multipv 1 score cp 10 nodes 99 pv b0c2',
+                 'info depth 17 multipv 2 score cp 7 nodes 99 pv h0g2',
+                 'info string lab policy=1 majors=8',
+                 'info string lab-plan pressure=48 focus=0 defenses=0 order_nodes=0 progress=0',
+                 'bestmove b0c2']
+        msg = 'info string lab-open-contact eligible=7 restored=2'
+        off = parse_search(lines, 17, 2)
+        active = parse_search([msg, *lines], 17, 2)
+        check_plan(off, 48, 0)
+        check_plan(active, 48, 0, open_contact=True)
+        check_plan(dict(active, contact=dict(eligible=7, restored=0)), 48, 0, open_contact=True)
+        for malformed in ([msg, msg], [msg+' restored=3'], [msg[:-1]+'x'], [msg+' extra=1']):
+            with self.assertRaisesRegex(ValueError, 'open contact'):
+                parse_search([*malformed, *lines], 17, 2)
+        for bad in (off, dict(active, dep=4), dict(active, multi=4), dict(active, pv=active['pv'][:1]),
+                    dict(active, trace={'majors': '4'}),
+                    *(dict(active, contact=dict(active['contact'], **v)) for v in
+                      [dict(restored=8), dict(eligible=100), dict(restored=True), dict(restored=-1)])):
+            with self.assertRaisesRegex(ValueError, 'open contact'):
+                check_plan(bad, 48, 0, open_contact=True)
+        with self.assertRaisesRegex(ValueError, 'Inactive open contact'):
+            check_plan(active, 48, 0)
+        with self.assertRaisesRegex(ValueError, 'open contact'):
+            check_plan(active, 48, 0, open_contact=True, in_check=True)
+        other = dict(active, plan=dict(active['plan'], focus=2))
+        with self.assertRaisesRegex(ValueError, 'open contact'):
+            check_plan(other, 48, 2, open_contact=True)
+        check_plan(dict(other, contact=dict(eligible=0, restored=0)), 48, 2, open_contact=True)
+
     def test_agreement_matches_by_move_with_independent_previous_iteration(self):
         def parse(older, prior, veto, *, width=2, majors=8, base=1, limit=6, extra=()):
             pv = [f'info depth 16 multipv {i} score {value} nodes 84 pv {move}'

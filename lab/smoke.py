@@ -175,16 +175,20 @@ def check_search_ablations(engine):
     from .match import trace_pick
     from .screen import BASE
 
-    def probe(mask, depth=17, width=2, position='startpos', only=''):
+    check = 'fen rnbakabnr/9/7c1/p1p1p1p1p/9/4c4/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1'
+
+    def probe(mask, depth=17, width=2, position='startpos', only='', *, contact=False):
         options = BASE.options()
         if width == 1:
             options['LabPolicyWeight'] = 0
+        if 'LabOpenContact' in engine.options:
+            options['LabOpenContact'] = 'true' if contact else 'false'
         engine.configure(LabFocus=mask, MultiPV=width, **options)
         engine.send('ucinewgame')
         engine.send('position ' + position)
         engine.send(f'go depth {depth}' + (' searchmoves ' + only if only else ''))
         result = parse_search(engine.until('bestmove'), depth, width)
-        check_plan(result, 48, mask)
+        check_plan(result, 48, mask, open_contact=contact, in_check=position == check)
         if width == 1:
             assert not result['trace']
             check_root_depth(result, 1)
@@ -203,7 +207,6 @@ def check_search_ablations(engine):
     # Even if only two legal moves survive a wider request it is not a
     # two-line search. With exactly two allowed moves no promotion is possible.
     restricted = 'b0c2 h0g2'
-    check = 'fen rnbakabnr/9/7c1/p1p1p1p1p/9/4c4/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1'
     sparse = 'fen r2ak4/4a4/9/9/9/9/9/9/4A4/R3KA3 w - - 0 55'
     for params in [(7,), (9, 1), (9, 4), (9, 2, check), (9, 2, sparse),
                    (10, 4, 'startpos', restricted), (10, 2, 'startpos', restricted)]:
@@ -240,6 +243,28 @@ def check_search_ablations(engine):
         assert on.pop('threat') == dict(eligible=0, restored=0, forks=0)
         on['plan']['focus'] = 0
         assert stable(off) == stable(on), params
+
+    if 'LabOpenContact' in engine.options:
+        # a0 rook behind a2; b2 cannon is a screen for b0 cannon.
+        board = '4k4/4a4/9/nr7/9/9/4P4/RC4N2/9/RC1AK4'
+        flip = '/'.join(reversed(board.swapcase().split('/')))
+        effects = 0
+        for pos in ('startpos', f'fen {board} w - - 0 15', f'fen {flip} b - - 0 15'):
+            off = probe(0, 17, 2, pos)
+            on = probe(0, 17, 2, pos, contact=True)
+            assert stable(on) == stable(probe(0, 17, 2, pos, contact=True))
+            assert stable(off) == stable(probe(0, 17, 2, pos))
+            counts = on.pop('contact')
+            if not counts['restored']:
+                assert stable(on) == stable(off), pos
+            effects += bool(counts['restored'] and stable(on) != stable(off))
+        assert effects, 'no visible open-contact search change'
+        for mask, params in [(0, (4,)), (0, (8, 1)), (0, (8, 4)), (0, (9, 2, check)),
+                             (0, (9, 2, sparse)), (0, (9, 2, 'startpos', 'b0c2')), (128, (9,))]:
+            off = probe(mask, *params)
+            on = probe(mask, *params, contact=True)
+            assert on.pop('contact') == dict(eligible=0, restored=0), params
+            assert stable(off) == stable(on), params
 
     # Test the late gate with synthetic FEN only. Identical geometry at
     # different move numbers, clocks, colors and requested widths.

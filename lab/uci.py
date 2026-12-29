@@ -16,6 +16,7 @@ OPPORTUNITY_FIELDS = {'ring', 'escort'}
 RIVAL_FIELDS = {'eligible', 'tested'}
 AGREEMENT_FIELDS = {'base', 'limit', 'prior', 'blocked'}
 THREAT_FIELDS = {'eligible', 'restored', 'forks'}
+CONTACT_FIELDS = {'eligible', 'restored'}
 RESERVE_FIELDS = {'ply', 'majors', 'active', 'hits', 'units'}
 TRADE_FIELDS = {'red', 'black', 'active', 'hits', 'saturated', 'units'}
 BREACH_FIELDS = {'red', 'black', 'majors', 'attackers', 'active', 'hits', 'units'}
@@ -136,6 +137,7 @@ def parse_search(lines, depth, multi):
     maneuver = None
     agreement = None
     threat = None
+    contact = None
     reserve = None
     trade = None
     breach = None
@@ -163,6 +165,9 @@ def parse_search(lines, depth, multi):
             continue
         if line.startswith('info string lab-threat '):
             threat = _integer_trace(line, threat, THREAT_FIELDS, 'threat')
+            continue
+        if line.startswith('info string lab-open-contact '):
+            contact = _integer_trace(line, contact, CONTACT_FIELDS, 'open contact')
             continue
         if line.startswith('info string lab-agreement '):
             agreement = _integer_trace(line, agreement, AGREEMENT_FIELDS, 'agreement')
@@ -246,6 +251,8 @@ def parse_search(lines, depth, multi):
         result['rival'] = rival
     if threat is not None:
         result['threat'] = threat
+    if contact is not None:
+        result['contact'] = contact
     if reserve is not None:
         result['reserve'] = reserve
     if trade is not None:
@@ -391,7 +398,7 @@ def check_maneuver(line):
         raise ValueError('Wrong maneuver window or order')
 
 
-def check_plan(line, pressure, focus):
+def check_plan(line, pressure, focus, *, open_contact=False, in_check=False):
     record = line.get('plan')
     if (type(focus) is not int or not 0 <= focus <= 4095 or not isinstance(record, dict) or record.keys() != PLAN_FIELDS
             or not all(type(v) is int and v >= 0 for v in record.values())
@@ -430,6 +437,18 @@ def check_plan(line, pressure, focus):
             raise ValueError('Unexpected quiet threat restoration')
     elif 'threat' in line:
         raise ValueError('Inactive quiet threat restoration')
+    if open_contact:
+        data = line.get('contact')
+        limit = max(v['n'] for v in line['pv'])
+        if (focus or in_check or line['dep'] < 5 or line['multi'] != 2 or len(line['pv']) != 2
+                or line.get('trace') and int(line['trace']['majors']) <= 4):
+            limit = 0
+        if (not isinstance(data, dict) or data.keys() != CONTACT_FIELDS
+                or any(type(n) is not int for n in data.values())
+                or not 0 <= data['restored'] <= data['eligible'] <= limit):
+            raise ValueError('Unexpected open contact restoration')
+    elif 'contact' in line:
+        raise ValueError('Inactive open contact restoration')
     if focus & 256:
         check_reserve(line)
     elif 'reserve' in line:

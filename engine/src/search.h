@@ -364,6 +364,10 @@ class Worker {
         u64 eligible = 0, restored = 0, forks = 0;
     } labThreat{};
     struct {
+        bool active = false;
+        u64 eligible = 0, restored = 0;
+    } labOpenContact{};
+    struct {
         int ply = 0, majors = 0, pieces = 0;
         u64 hits = 0, units = 0;
     } labReserve{};

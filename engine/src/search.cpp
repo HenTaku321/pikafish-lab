@@ -94,6 +94,31 @@ int quiet_threat(const Position& pos, Move move, Color us, PieceType pt) {
     return pt == PAWN || (pt != ROOK && (fresh & pos.pieces(~us, ROOK)));
 }
 
+// A stationary major can acquire contact when a ray, screen or horse leg
+// changes. This is reachability, not a prediction of the opponent's reply.
+bool opens_contact(const Position& pos, Move move, Color us, PieceType pt) {
+    const Square from = move.from_sq(), to = move.to_sq();
+    if ((pt == ROOK || pt == KNIGHT || pt == CANNON || pt == PAWN)
+        && (HalfBB[us] & from) && (HalfBB[~us] & to))
+        return false;
+    const Bitboard enemy = pos.pieces(~us, ROOK, KNIGHT, CANNON);
+    const Bitboard occupied = pos.pieces();
+    const Bitboard next = occupied ^ from ^ to;
+    Bitboard stationary = pos.pieces(us, ROOK, KNIGHT, CANNON) & ~square_bb(from);
+    while (stationary)
+    {
+        const Square s = pop_lsb(stationary);
+        const PieceType kind = type_of(pos.piece_on(s));
+        const Bitboard fresh = enemy & Attacks::attacks_bb(kind, s, next)
+                             & ~Attacks::attacks_bb(kind, s, occupied);
+        if (fresh)
+            // The moving piece must be SEE-safe, and must not already meet
+            // the independent quiet-threat mechanism.
+            return pos.see_ge(move, 0) && !quiet_threat(pos, move, us, pt);
+    }
+    return false;
+}
+
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
@@ -234,6 +259,7 @@ void Search::Worker::start_searching() {
     labRing = labEscort = 0;
     labRival = {};
     labThreat = {};
+    labOpenContact = {};
     labReserve = {};
     if (labFocus & 256)
     {
@@ -360,6 +386,9 @@ void Search::Worker::start_searching() {
         sync_cout << "info string lab-threat eligible=" << bestThread->labThreat.eligible
                   << " restored=" << bestThread->labThreat.restored
                   << " forks=" << bestThread->labThreat.forks << sync_endl;
+    if (int(options["LabOpenContact"]))
+        sync_cout << "info string lab-open-contact eligible=" << bestThread->labOpenContact.eligible
+                  << " restored=" << bestThread->labOpenContact.restored << sync_endl;
     if (bestThread->labFocus & 256)
         sync_cout << "info string lab-reserve ply=" << bestThread->labReserve.ply
                   << " majors=" << bestThread->labReserve.majors
@@ -441,6 +470,9 @@ bool Search::Worker::iterative_deepening() {
                         && Lab::major_count(rootPos) > 4;
     labThreat.active = (labFocus & 128) && multiPV == 2 && rootMoves.size() >= 2
                     && !rootPos.checkers() && Lab::major_count(rootPos) > 4;
+    labOpenContact.active = int(options["LabOpenContact"]) && !labFocus && !labEndgame
+                         && int(options["MultiPV"]) == 2 && multiPV == 2 && rootMoves.size() >= 2
+                         && !rootPos.checkers() && Lab::major_count(rootPos) > 4;
     if (Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
     const int pressure = options["LabPressure"];
@@ -1510,6 +1542,12 @@ moves_loop:  // When in check, search starts here
             threat = quiet_threat(pos, move, us, type_of(movedPiece));
             labThreat.eligible += threat != 0;
         }
+        const bool openContact = labOpenContact.active && PvNode && rootDepth >= 5 && depth >= 5
+                              && moveCount > 1 && ss->ply <= 4 && ss->ply % 2 == 0 && !ss->inCheck
+                              && !givesCheck && !capture && Lab::major_count(pos) > 4
+                              && opens_contact(pos, move, us, type_of(movedPiece));
+        if (openContact)
+            ++labOpenContact.eligible;
 
         // Step 17. Make the move
         do_move(pos, move, st, givesCheck, capture, ss);
@@ -1601,6 +1639,11 @@ moves_loop:  // When in check, search starts here
                 ++d;
                 ++labThreat.restored;
                 labThreat.forks += threat == 2;
+            }
+            if (openContact && d < newDepth)
+            {
+                ++d;
+                ++labOpenContact.restored;
             }
             // Restore at most one reduced ply. No additional root search or score bonus.
             if (labFocus && PvNode && depth >= 5 && ss->ply <= 5 && d < newDepth && !capture)

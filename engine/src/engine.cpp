@@ -113,6 +113,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabOpenContact", Option(false, [this](const Option&) -> std::optional<std::string> {
+        search_clear();
+        return std::nullopt;
+    }));
     options.add("LabInitiative", Option(0, 0, 2));
     options.add("LabFullRootDepth", Option(0, 0, 1));
     options.add("LabRootRecheck", Option(0, 0, 1));
@@ -165,12 +169,13 @@ void Engine::go(Search::LimitsType& limits) {
     assert(limits.perft == 0);
     verify_network();
 
-    // Reserve, matched trades and palace breaches depend on root material. The tournament
-    // already sends ucinewgame each turn. Also isolate consecutive bare go
-    // requests in standalone UCI without perturbing any position keys.
+    // Reserve, matched trades, palace breaches and open contact depend on the root.
+    // The tournament already sends ucinewgame each turn. Also isolate consecutive
+    // bare go requests in standalone UCI without perturbing any position keys.
     if (labRootEvalDirty)
         search_clear();
-    labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0;
+    labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0
+                    || int(options["LabOpenContact"]);
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }
