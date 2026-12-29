@@ -418,8 +418,12 @@ def check_agreement(engine):
     engine.configure(LabFocus=0)
 
 
-def check(binary, net):
+def check(binary, net, requirement=None):
+    if requirement not in (None, '--require-open-contact'):
+        raise ValueError('Unknown smoke requirement')
     with Engine(binary, net) as engine:
+        if requirement:
+            assert 'LabOpenContact' in engine.options, 'missing experimental UCI option'
         masks = engine.replay(['b2e2', 'b9c7'])
         assert len(masks[0]) == 44 * 4 and 'b2e2' in masks[0]
         try:
