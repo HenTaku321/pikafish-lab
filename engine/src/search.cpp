@@ -262,6 +262,13 @@ void Search::Worker::start_searching() {
                     && rootPos.uses_lab_tension() && rootPos.uses_lab_natural_clock()
                     && !labFocus && !labReturn.active && !int(options["LabFrontier"])
                     && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
+    labWitness = {};
+    labWitness.active = int(options["LabWitness"]) && limits.depth == 17
+                     && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+                     && int(options["LabFullRootDepth"]) && rootPos.uses_lab_natural_clock()
+                     && rootPos.uses_lab_tension() && !labFocus && !labReturn.active
+                     && !labRegret.enabled && !int(options["LabFrontier"])
+                     && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
     labFrontier = {};
     labFrontier.active = int(options["LabFrontier"]) && limits.depth == 17
                       && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -394,6 +401,15 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabWitness"]))
+    {
+        const auto& w = bestThread->labWitness;
+        sync_cout << "info string lab-witness active=" << int(w.active) << " tested=" << w.tested
+                  << " odd=" << w.odd << " first=" << w.first << " second=" << w.second
+                  << " failed=" << w.failed << " empty=" << w.empty << " moves=" << w.moves
+                  << " layers=" << w.layers << " nodes=" << w.nodes << " clipped=" << w.clipped
+                  << sync_endl;
+    }
     if (bestThread->labRegret.enabled)
     {
         const auto& h = bestThread->labRegret;
@@ -619,6 +635,7 @@ bool Search::Worker::iterative_deepening() {
         // MultiPV loop: we perform a full root search for each PV line
         for (pvIdx = 0; pvIdx < multiPV; ++pvIdx)
         {
+            labWitness.used = 0;  // One allowance including all aspiration retries.
             if (keepRootDepth && labRootRecheck.enabled && pvIdx < labRootRecheck.counts.size())
                 labRootRecheck.tried = {};
             lastIterationIdxPV = rootMoves[pvIdx].previousPV;
@@ -1045,6 +1062,7 @@ Value Search::Worker::search(
     Value bestValue, value, eval, maxValue, probCutBeta;
     bool  givesCheck, improving, priorCapture, opponentWorsening;
     bool  capture, ttCapture;
+    bool  unsupported = false;
     int   priorReduction;
     Piece movedPiece;
 
@@ -1264,7 +1282,7 @@ Value Search::Worker::search(
     }
 
     // Step 10. Null move search with verification search
-    if (cutNode
+    if (cutNode && !labWitness.inside
         && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 8 * depth - 51 * improving + 188
         && !excludedMove && pos.major_material(us) && ss->ply >= nmpMinPly && beta >= -2000
         && (!pos.uses_lab_natural_clock() || pos.draw_clock_headroom() > depth))
@@ -1282,6 +1300,28 @@ Value Search::Worker::search(
         // Do not return unproven mate
         if (nullValue >= beta && !is_win(nullValue))
         {
+            // A pass is not a legal move. For marginal lower bounds, require
+            // a real move to clear the same window before trusting the pass.
+            // Never nest this in the original deep verification.
+            if (labWitness.active && !nmpMinPly && rootDepth >= 12 && labWitness.used < 48
+                && depth >= 5 && depth <= 14 && std::abs(beta) <= 320 && nullValue - beta <= 128)
+            {
+                const Value supported = legal_support(pos, ss, beta, depth, ttData.move);
+                if (threads.stop)
+                    return VALUE_ZERO;
+                if (supported >= beta)
+                {
+                    ++ss->priorNMPFailHigh;
+                    labWitness.clipped += supported < nullValue;
+                    return std::min(nullValue, supported);
+                }
+
+                // A failed scout is not an upper bound. Resume legal move
+                // expansion without letting another speculative cut replace it.
+                unsupported = true;
+                improving |= ss->staticEval >= beta;
+                goto moves_loop;
+            }
             if (nmpMinPly || depth < 15)
             {
                 ++ss->priorNMPFailHigh;
@@ -1363,7 +1403,7 @@ moves_loop:  // When in check, search starts here
 
     // Step 13. A small ProbCut idea
     probCutBeta = beta + 470;
-    if ((ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
+    if (!unsupported && (ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value))
         return probCutBeta;
 
@@ -2091,6 +2131,57 @@ moves_loop:  // When in check, search starts here
     // The search is now complete
     assert(-VALUE_INFINITE < bestValue && bestValue < VALUE_INFINITE);
     return bestValue;
+}
+
+
+// Verify up to two legal continuations of a cut node. The scouts use
+// ordinary child search and are charged to this search's node counter.
+Value Search::Worker::legal_support(Position& pos, Stack* ss, Value beta, Depth depth, Move ttMove) {
+    assert(!labWitness.inside && !ss->excludedMove && !ss->inCheck && ss->ply > 0);
+    auto& w = labWitness;
+    ++w.used;
+    ++w.tested;
+    w.odd += ss->ply & 1;
+    w.inside = true;
+    const u64 before = nodes;
+    const Stack saved = *ss;
+    const Depth child = std::min(5, depth / 2);
+    const PieceToHistory* cont[] = {
+      (ss - 1)->continuationHistory, (ss - 2)->continuationHistory, (ss - 3)->continuationHistory,
+      (ss - 4)->continuationHistory, (ss - 5)->continuationHistory, (ss - 6)->continuationHistory};
+    MovePicker picker(pos, ttMove, depth, &mainHistory, &lowPlyHistory, &captureHistory, cont,
+                      &sharedHistory, ss->ply);
+    Value v = -VALUE_INFINITE;
+    int n = 0;
+    while (n < 2 && !threads.stop)
+    {
+        const Move m = picker.next_move();
+        if (!m)
+            break;
+        if (!pos.legal(m))
+            continue;
+        StateInfo st;
+        ss->moveCount = ++n;
+        ss->reduction = 0;
+        (ss + 1)->priorNMPFailHigh = 0;
+        do_move(pos, m, st, ss);
+        v = -search<NonPV>(pos, ss + 1, -beta, 1 - beta, child, false);
+        undo_move(pos, m);
+        if (v >= beta)
+            break;
+    }
+    *ss = saved;
+    w.inside = false;
+    w.nodes += u64(nodes) - before;
+    w.moves += n;
+    w.layers += child * n;
+    if (v >= beta)
+        (n == 1 ? w.first : w.second)++;
+    else if (n)
+        ++w.failed;
+    else
+        ++w.empty;
+    return v;
 }
 
 

@@ -118,6 +118,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabWitness", Option(false, [this](const Option&) -> std::optional<std::string> {
+        search_clear();
+        return std::nullopt;
+    }));
     options.add("LabRegret", Option("off", [this](const Option& o) -> std::optional<std::string> {
         search_clear();
         Lab::RegretHead head;
@@ -200,7 +204,7 @@ void Engine::go(Search::LimitsType& limits) {
     labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0
                     || int(options["LabOpenContact"]) || int(options["LabReply"])
                     || int(options["LabFrontier"]) || std::string(options["LabReturn"]) != "off"
-                    || std::string(options["LabRegret"]) != "off";
+                    || std::string(options["LabRegret"]) != "off" || int(options["LabWitness"]);
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }

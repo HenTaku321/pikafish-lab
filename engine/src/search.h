@@ -322,6 +322,7 @@ class Worker {
     void do_null_move(Position& pos, StateInfo& st, Stack* const ss);
     void undo_move(Position& pos, const Move move);
     void undo_null_move(Position& pos);
+    Value legal_support(Position& pos, Stack* ss, Value beta, Depth depth, Move ttMove);
 
     // This is the main search function, for both PV and non-PV nodes
     template<NodeType nodeType>
@@ -354,6 +355,12 @@ class Worker {
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
     Lab::RegretHead labRegret;
+    struct {
+        bool active = false, inside = false;
+        int used = 0;
+        u64 tested = 0, odd = 0, first = 0, second = 0, failed = 0, empty = 0;
+        u64 moves = 0, layers = 0, nodes = 0, clipped = 0;
+    } labWitness{};
     // Path depth accounting for non-PV subtrees, reset on every go.
     struct {
         bool active = false;
