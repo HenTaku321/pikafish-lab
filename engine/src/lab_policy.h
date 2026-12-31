@@ -10,7 +10,9 @@ namespace Stockfish::Lab {
 bool load(const std::string& path);
 bool enabled(const OptionsMap& options);
 int  major_count(const Position& pos);
+bool near_equal(Position& root, const Search::RootMoves& moves, const OptionsMap& options,
+                bool completed);
 int choose(Position& root, const Search::RootMoves& moves, const OptionsMap& options,
-           bool completed);
+           bool completed, bool veto = false);
 
 }  // namespace Stockfish::Lab

@@ -311,7 +311,7 @@ class Worker {
 
    private:
     bool iterative_deepening(bool neutral = false, Depth neutralDepth = 14);
-    void solve_relay();
+    void solve_relay(bool verifyPair = false);
     void predict_replies();
     Key plan_key(const Position&, int ply) const;
 
@@ -363,7 +363,7 @@ class Worker {
             Move move = Move::none(), reply = Move::none();
             PVMoves tail{};
             Value value = VALUE_NONE;
-            int localCp = 0, rootCp = 0, selective = 0;
+            int localCp = 0, rootCp = 0, selective = 0, replyCp = 0;
             u64 forecast = 0, valuation = 0;
         };
         std::array<Path, 6> paths{};

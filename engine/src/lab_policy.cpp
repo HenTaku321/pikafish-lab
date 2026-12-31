@@ -213,12 +213,26 @@ int major_count(const Position& pos) {
     return pos.count<ROOK>() + pos.count<KNIGHT>() + pos.count<CANNON>();
 }
 
-int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts, bool completed) {
+static bool ordinary(const Search::RootMoves& lines, bool completed) {
+    return completed && lines.size() >= 2 && !lines[0].is_inexact() && !lines[1].is_inexact()
+        && !is_decisive(lines[0].uciScore) && !is_decisive(lines[1].uciScore)
+        && lines[0].score != -VALUE_INFINITE && lines[1].score != -VALUE_INFINITE;
+}
+
+bool near_equal(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts, bool completed) {
+    if (!ordinary(lines, completed) || major_count(pos) <= 2 || pos.checkers())
+        return false;
+    const int top = UCIEngine::to_cp(lines[0].uciScore, pos);
+    const int gap = top - UCIEngine::to_cp(lines[1].uciScore, pos);
+    return top >= 0 && top <= int(opts["LabMaxTopCp"]) && gap >= 0
+        && gap <= int(opts["LabNearEqualCp"]) && safe_second(pos, lines[1].pv[0]);
+}
+
+int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts, bool completed,
+           bool veto) {
     if (!enabled(opts))
         return 0;
-    const bool two = completed && lines.size() >= 2 && !lines[0].is_inexact() && !lines[1].is_inexact()
-                  && !is_decisive(lines[0].uciScore) && !is_decisive(lines[1].uciScore)
-                  && lines[0].score != -VALUE_INFINITE && lines[1].score != -VALUE_INFINITE;
+    const bool two = ordinary(lines, completed);
     const int i = policy->index(lines[0].pv[0], pos.side_to_move());
     const int j = two ? policy->index(lines[1].pv[0], pos.side_to_move()) : -1;
     if (i < 0 || (two && j < 0))
@@ -235,9 +249,7 @@ int choose(Position& pos, const Search::RootMoves& lines, const OptionsMap& opts
     // on shuffling when the board has at most two rooks, cannons or knights.
     const int majors = major_count(pos);
     const int limit = opts["LabNearEqualCp"];
-    bool eligible = majors > 2 && two && !pos.checkers() && top >= 0
-                 && top <= int(opts["LabMaxTopCp"]) && gap >= 0 && gap <= limit
-                 && safe_second(pos, lines[1].pv[0]);
+    bool eligible = near_equal(pos, lines, opts, completed) && !veto;
     if (int(opts["LabFocus"]) & 64)
     {
         // A veto only: do not change search, logits, the seeded draw or the

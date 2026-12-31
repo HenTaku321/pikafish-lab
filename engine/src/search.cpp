@@ -410,6 +410,32 @@ void Search::Worker::start_searching() {
     threads.start_searching();
     bool uciPvSent = iterative_deepening();
 
+    // No intervention during the two adversarial searches. The reply model
+    // can veto sampling, never promote an action or replace either score.
+    const bool consent = int(options["LabConsent"]) && canForecast && Lab::enabled(options)
+                      && !int(options["LabConditional"]) && !int(options["LabRelay"])
+                      && !int(options["LabCanopy"]) && !int(options["LabRunway"])
+                      && !int(options["LabDeadline"]) && !int(options["LabHorizon"])
+                      && int(options["LabNearEqualCp"]) == 6 && int(options["LabMaxTopCp"]) == 40;
+    const u64 primary = consent ? u64(nodes) : 0;
+    bool veto = false;
+    if (consent && !threads.stop && uciPvSent && rootDepth == 17 && rootMoves[0].pv.size() >= 2
+        && Lab::near_equal(rootPos, rootMoves, options, true))
+    {
+        solve_relay(true);
+        const auto& a = labRelay.paths[0];
+        const auto& b = labRelay.paths[1];
+        if (labRelay.ready && std::max({std::abs(a.replyCp), std::abs(b.replyCp),
+                                        std::abs(a.localCp), std::abs(b.localCp)}) <= 240)
+        {
+            const int x = a.replyCp - b.replyCp;
+            const int y = b.localCp - a.localCp;
+            veto = x + y < 0 || std::min(x, y) < -6;
+        }
+        // Same root lines; publish measured total work including child edges.
+        main_manager()->output_pv(*this, threads, tt, rootDepth);
+    }
+
     // When we reach the maximum depth, we can arrive here without a raise of
     // threads.stop. However, if we are pondering or in an infinite search,
     // the UCI protocol states that we shouldn't print the best move before the
@@ -450,7 +476,7 @@ void Search::Worker::start_searching() {
     // Never replace the reported MultiPV scores with policy scores. Require a
     // completed iteration on the worker which produced the final PV.
     const int pick = Lab::choose(bestThread->rootPos, bestThread->rootMoves, options,
-                                 uciPvSent && bestThread == this);
+                                 uciPvSent && bestThread == this, veto);
     const auto& chosen = bestThread->rootMoves[pick].pv;
     std::string ponder;
     if (chosen.size() > 1)
@@ -487,6 +513,27 @@ void Search::Worker::start_searching() {
                   << " used=" << c.used << " fallback=" << c.fallback << " full=" << c.full
                   << " next=" << h.tested << " entered=" << h.visits << " returned=" << h.used
                   << " resumed=" << h.fallback << " pv=" << h.full << detail << sync_endl;
+    }
+    if (int(options["LabConsent"]))
+    {
+        const auto& r = labRelay;
+        std::string detail;
+        for (usize i = 0; i < 2; ++i)
+        {
+            const auto& b = r.paths[i];
+            const auto ix = std::to_string(i) + "=";
+            detail += " m" + ix + std::to_string(consent ? b.move.raw() : 0)
+                    + " r" + ix + std::to_string(consent ? b.reply.raw() : 0)
+                    + " n" + ix + std::to_string(consent ? b.forecast : 0)
+                    + " q" + ix + std::to_string(consent && b.reply ? 65536 + b.replyCp : 0)
+                    + " f" + ix + std::to_string(consent && !b.tail.empty() ? b.tail[0].raw() : 0)
+                    + " w" + ix + std::to_string(consent ? b.valuation : 0)
+                    + " c" + ix + std::to_string(consent && !b.tail.empty() ? 65536 + b.localCp : 0);
+        }
+        sync_cout << "info string lab-consent active=" << int(consent) << " primary=" << primary
+                  << " tested=" << (consent ? r.tested : 0) << " solved=" << (consent ? r.solved : 0)
+                  << " nodes=" << (consent ? r.nodes : 0) << " blocked=" << int(veto)
+                  << detail << sync_endl;
     }
     if (int(options["LabRelay"]))
     {
@@ -1134,17 +1181,19 @@ bool Search::Worker::iterative_deepening(bool neutral, Depth neutralDepth) {
 // responder at ply one and then start a fresh valuation at ply two.
 // The only shared outputs are coordinates, the raw D15 value and its PV.
 // No alpha, history, pressure, optimism or TT entries cross child searches.
-void Search::Worker::solve_relay() {
+void Search::Worker::solve_relay(bool verifyPair) {
     auto& r = labRelay;
-    assert(rootDepth == 17 && r.active && !r.ready && threads.num_threads() == 1);
+    assert(rootDepth == 17 && (r.active != verifyPair) && !r.ready && threads.num_threads() == 1);
     const u64 before = nodes;
     const int initiative = labInitiative;
     const auto recheck = labRootRecheck;
+    const auto reductions = labRootLmr;
+    const usize rank = pvIdx, end = pvLast;
     RootMoves parent;
     parent.swap(rootMoves);
-    const usize count = std::min(parent.size(), r.paths.size());
+    const usize count = verifyPair ? 2 : std::min(parent.size(), r.paths.size());
     std::vector<usize> queue;
-    for (usize i = 0; i < parent.size(); ++i)
+    for (usize i = 0; i < (verifyPair ? count : parent.size()); ++i)
         queue.push_back(i);
     std::stable_sort(queue.begin() + 2, queue.end(), [&](usize a, usize b) {
         return parent[a].effort > parent[b].effort;
@@ -1195,6 +1244,7 @@ void Search::Worker::solve_relay() {
         if (solve(1, b.forecast))
         {
             b.reply = rootMoves.front().pv[0];
+            b.replyCp = UCIEngine::to_cp(rootMoves.front().uciScore, rootPos);
             rootPos.do_move(b.reply, two);
             ++r.nodes;
             if (solve(2, b.valuation))
@@ -1202,7 +1252,7 @@ void Search::Worker::solve_relay() {
                 const auto& line = rootMoves.front();
                 b.tail = line.pv;
                 b.value = line.score;
-                b.localCp = UCIEngine::to_cp(b.value, rootPos);
+                b.localCp = UCIEngine::to_cp(verifyPair ? line.uciScore : b.value, rootPos);
                 b.selective = line.selDepth;
                 ++r.solved;
             }
@@ -1219,7 +1269,7 @@ void Search::Worker::solve_relay() {
     rootPos.use_lab_tension(true);
     r.ready = !threads.stop && r.solved == count;
     rootMoves.clear();
-    if (r.ready)
+    if (r.ready && !verifyPair)
         for (usize i = 0; i < count; ++i)
             rootMoves.push_back(std::move(parent[queue[i]]));
     else
@@ -1233,6 +1283,12 @@ void Search::Worker::solve_relay() {
     labInitiative = initiative;
     labRootRecheck = recheck;
     labRootLmr = {};
+    if (verifyPair)
+    {
+        pvIdx = rank;
+        pvLast = end;
+        labRootLmr = reductions;
+    }
     nodes = before + r.nodes;
 }
 
