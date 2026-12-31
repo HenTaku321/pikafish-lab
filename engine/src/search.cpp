@@ -273,7 +273,7 @@ void Search::Worker::start_searching() {
                       && 155 <= rootPos.game_ply() && rootPos.game_ply() < 272;
     rootPos.use_lab_deadline(labDeadline.active);
     labConditional = {};
-    labConditional.active = int(options["LabConditional"]) && limits.depth == 17
+    const bool canForecast = limits.depth == 17
                          && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
                          && threads.num_threads() == 1 && int(options["Hash"]) == 16
                          && !limits.use_time_management() && !limits.movetime && !limits.nodes
@@ -284,6 +284,11 @@ void Search::Worker::start_searching() {
                          && !int(options["LabFrontier"]) && !int(options["LabReply"])
                          && !int(options["LabOpenContact"]) && !int(options["LabPractical"])
                          && !int(options["LabQuietChecks"]);
+    labConditional.active = canForecast && int(options["LabConditional"]);
+    labHorizon = {};
+    labHorizon.active = canForecast && int(options["LabHorizon"]) && int(options["LabDeadline"])
+                     && !labConditional.active && rootPos.game_ply() < 155
+                     && Lab::major_count(rootPos) >= 5;
     labWitness = {};
     labWitness.active = int(options["LabWitness"]) && limits.depth == 17
                      && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -423,6 +428,30 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabHorizon"]))
+    {
+        const auto& h = bestThread->labHorizon;
+        const auto& c = bestThread->labConditional;
+        std::string detail;
+        int idx = 0;
+        auto append = [&](const auto& b) {
+            const auto key = std::to_string(idx++) + "=";
+            detail += " m" + key + std::to_string(b.move.raw())
+                    + " r" + key + std::to_string(b.reply.raw())
+                    + " n" + key + std::to_string(b.nodes);
+        };
+        for (const auto& b : c.branches)
+        {
+            append(b);
+            for (const auto& t : b.tails)
+                append(t);
+        }
+        sync_cout << "info string lab-horizon active=" << int(h.active) << " targets=" << c.targets
+                  << " tested=" << c.tested << " nodes=" << c.nodes << " visits=" << c.visits
+                  << " used=" << c.used << " fallback=" << c.fallback << " full=" << c.full
+                  << " next=" << h.tested << " entered=" << h.visits << " returned=" << h.used
+                  << " resumed=" << h.fallback << " pv=" << h.full << detail << sync_endl;
+    }
     if (int(options["LabDeadline"]))
     {
         const auto& d = bestThread->labDeadline;
@@ -609,7 +638,8 @@ bool Search::Worker::iterative_deepening(bool neutral) {
            && !(neutral && rootDepth >= 14))
     {
         rootDepth++;
-        if (!neutral && labConditional.active && rootDepth == 15 && Lab::major_count(rootPos) >= 3
+        if (!neutral && ((labConditional.active && rootDepth == 15 && Lab::major_count(rootPos) >= 3)
+                         || (labHorizon.active && rootDepth == 17))
             && !rootMoves[0].is_inexact() && !is_decisive(rootMoves[0].score)
             && UCIEngine::to_cp(rootMoves[0].score, rootPos) <= 150)
         {
@@ -1002,10 +1032,12 @@ bool Search::Worker::iterative_deepening(bool neutral) {
 
 // Internal iterative deepening one ply down. The single 16 MiB TT is
 // overwritten, not copied. No side search survives as a bound, score or
-// heuristic: only the first predicted reply can affect the main tree.
+// heuristic: only predicted moves can affect the main tree. At D17, a
+// second forecast is possible exactly three plies down (3 + 14 = 17).
 void Search::Worker::predict_replies() {
     auto& c = labConditional;
-    assert(threads.num_threads() == 1 && rootDepth == 15 && !c.inside);
+    const Depth iteration = rootDepth;
+    assert(threads.num_threads() == 1 && iteration == (labHorizon.active ? 17 : 15) && !c.inside);
     c.inside = true;
     const int initiative = labInitiative;
     const auto recheck = labRootRecheck;
@@ -1029,14 +1061,7 @@ void Search::Worker::predict_replies() {
     };
     rootPos.use_lab_natural_clock(false);
     rootPos.use_lab_tension(false);
-    for (const auto* rm : ranked)
-    {
-        if (c.targets == c.branches.size() || threads.stop)
-            break;
-        auto& b = c.branches[c.targets++];
-        b.move = rm->pv[0];
-        StateInfo st;
-        rootPos.do_move(b.move, st);
+    auto forecast = [&](auto& b, u64& tested) {
         rootMoves.clear();
         for (Move m : MoveList<LEGAL>(rootPos))
             rootMoves.emplace_back(m);
@@ -1052,10 +1077,49 @@ void Search::Worker::predict_replies() {
             if (!threads.stop && rootDepth == 14)
             {
                 b.reply = rootMoves.front().pv[0];
-                ++c.tested;
+                ++tested;
             }
         }
         c.nodes += 1 + b.nodes;
+    };
+    for (const auto* rm : ranked)
+    {
+        if (c.targets == c.branches.size() || threads.stop)
+            break;
+        auto& b = c.branches[c.targets++];
+        b.move = rm->pv[0];
+        StateInfo st;
+        rootPos.do_move(b.move, st);
+        forecast(b, c.tested);
+        if (labHorizon.active && b.reply && !threads.stop)
+        {
+            // Copy the moves before forecasting another child reuses rootMoves.
+            auto second = [&](const auto& pv) {
+                return pv.size() >= 2 && pv[0] == b.reply ? pv[1] : Move::none();
+            };
+            const std::array<Move, 3> tries = {
+              c.targets <= 2 && !rm->is_inexact() && rm->pv.size() >= 3 && rm->pv[1] == b.reply
+                ? rm->pv[2] : Move::none(),
+              second(rootMoves.front().pv), second(rootMoves.front().previousPV)};
+            StateInfo replyState, followState;
+            rootPos.do_move(b.reply, replyState);
+            ++c.nodes;
+            usize count = 0;
+            for (Move follow : tries)
+            {
+                if (threads.stop || count == b.tails.size())
+                    break;
+                if (!follow || follow == b.tails[0].move || !rootPos.pseudo_legal(follow)
+                    || !rootPos.legal(follow))
+                    continue;
+                auto& tail = b.tails[count++];
+                tail.move = follow;
+                rootPos.do_move(follow, followState);
+                forecast(tail, labHorizon.tested);
+                rootPos.undo_move(follow);
+            }
+            rootPos.undo_move(b.reply);
+        }
         rootPos.undo_move(b.move);
     }
     rootMoves.swap(parent);
@@ -1066,7 +1130,7 @@ void Search::Worker::predict_replies() {
     for (Color color : {WHITE, BLACK})
         for (int i = 0; i < UINT_16_HISTORY_SIZE; ++i)
             mainHistory[color][i] = mainHistory[color][i] * 747 / 1024;
-    rootDepth = 15;
+    rootDepth = iteration;
     labInitiative = initiative;
     labRootRecheck = recheck;
     labRootLmr = {};
@@ -1155,6 +1219,15 @@ void Search::Worker::clear() {
             h.fill(7);
 
     refreshTable.clear(network[numaAccessToken]);
+}
+
+
+Key Search::Worker::plan_key(const Position& pos, int ply) const {
+    // The position between conditional replies has a different minimax
+    // objective than an identical board reached deeper in the search.
+    if (labHorizon.tested && rootDepth == 17 && (ply == 1 || ply == 2))
+        return pos.search_key() ^ make_key(0x4C6162506C616E00ULL + u64(ply));
+    return pos.search_key();
 }
 
 
@@ -1270,7 +1343,7 @@ Value Search::Worker::search(
 
     // Step 4. Transposition table lookup
     excludedMove                   = ss->excludedMove;
-    posKey                         = pos.search_key();
+    posKey                         = plan_key(pos, ss->ply);
     if (rootNode && labConditional.tested && rootDepth >= 15)
         posKey ^= make_key(0x4C6162436F6E6401ULL);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
@@ -1316,37 +1389,47 @@ Value Search::Worker::search(
     // The normal terminal, repetition and mate-distance checks above still
     // apply. Never cache a reply-conditioned bound at an adversarial node.
     if constexpr (!rootNode)
-        if (ss->ply == 1 && rootDepth >= 15 && labConditional.tested && depth >= 2 && !excludedMove)
+        if (rootDepth >= 15 && labConditional.tested && depth >= 2 && !excludedMove
+            && (ss->ply == 1 || (ss->ply == 3 && labHorizon.tested)))
             for (const auto& b : labConditional.branches)
-                if (b.move == (ss - 1)->currentMove && b.reply && pos.pseudo_legal(b.reply)
-                    && pos.legal(b.reply))
+            {
+                const bool next = ss->ply == 3;
+                Move response = Move::none();
+                if (!next && b.move == (ss - 1)->currentMove)
+                    response = b.reply;
+                else if (next && b.move == (ss - 3)->currentMove && b.reply == (ss - 2)->currentMove)
+                    for (const auto& t : b.tails)
+                        if (t.move == (ss - 1)->currentMove)
+                            response = t.reply;
+                if (response && pos.pseudo_legal(response) && pos.legal(response))
                 {
-                    ++labConditional.visits;
+                    ++(next ? labHorizon.visits : labConditional.visits);
                     const Stack saved = *ss;
                     ss->moveCount = 1;
                     ss->reduction = 0;
                     if (PvNode)
                         (ss + 1)->pv = &pv;
-                    do_move(pos, b.reply, st, ss);
+                    do_move(pos, response, st, ss);
                     value = -search<PvNode ? PV : NonPV>(pos, ss + 1, -beta, -alpha, depth - 1,
                                                          !PvNode && !cutNode);
-                    undo_move(pos, b.reply);
+                    undo_move(pos, response);
                     if (threads.stop)
                         return VALUE_ZERO;
                     if (is_decisive(value))
                     {
                         // A conditional mate must not be reported as forced.
-                        ++labConditional.fallback;
+                        ++(next ? labHorizon.fallback : labConditional.fallback);
                         *ss = saved;
                         pv.clear();
                         break;
                     }
                     if (PvNode)
-                        ss->pv->update(b.reply, &pv);
-                    ++labConditional.used;
-                    labConditional.full += PvNode;
+                        ss->pv->update(response, &pv);
+                    ++(next ? labHorizon.used : labConditional.used);
+                    (next ? labHorizon.full : labConditional.full) += PvNode;
                     return value;
                 }
+            }
 
     // Set up the improving flag, which is true if current static evaluation is
     // bigger than the previous static evaluation at our turn (if we were in
@@ -1392,7 +1475,7 @@ Value Search::Worker::search(
                     && pos.legal(ttData.move) && !is_decisive(ttData.value))
                 {
                     pos.do_move(ttData.move, st);
-                    Key nextPosKey                             = pos.search_key();
+                    Key nextPosKey                             = plan_key(pos, ss->ply + 1);
                     auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
                     pos.undo_move(ttData.move);
 

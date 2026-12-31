@@ -312,6 +312,7 @@ class Worker {
    private:
     bool iterative_deepening(bool neutral = false);
     void predict_replies();
+    Key plan_key(const Position&, int ply) const;
 
     void do_move(Position& pos, const Move move, StateInfo& st, Stack* const ss);
     void do_move(Position&    pos,
@@ -362,14 +363,21 @@ class Worker {
         int ply = 0, red = 0, black = 0, turn = 0, before = 0, after = 0;
     } labDeadline{};
     struct {
-        struct Branch {
+        struct Continuation {
             Move move = Move::none(), reply = Move::none();
             u64 nodes = 0;
+        };
+        struct Branch : Continuation {
+            std::array<Continuation, 2> tails{};
         };
         std::array<Branch, 8> branches{};
         bool active = false, inside = false;
         u64 targets = 0, tested = 0, nodes = 0, visits = 0, used = 0, fallback = 0, full = 0;
     } labConditional{};
+    struct {
+        bool active = false;
+        u64 tested = 0, visits = 0, used = 0, fallback = 0, full = 0;
+    } labHorizon{};
     struct {
         bool active = false, inside = false;
         int used = 0;

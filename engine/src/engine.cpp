@@ -118,6 +118,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabHorizon", Option(false, [this](const Option&) -> std::optional<std::string> {
+        search_clear();
+        return std::nullopt;
+    }));
     options.add("LabDeadline", Option(false, [this](const Option&) -> std::optional<std::string> {
         search_clear();
         return std::nullopt;
@@ -213,7 +217,8 @@ void Engine::go(Search::LimitsType& limits) {
                     || int(options["LabOpenContact"]) || int(options["LabReply"])
                     || int(options["LabFrontier"]) || std::string(options["LabReturn"]) != "off"
                     || std::string(options["LabRegret"]) != "off" || int(options["LabWitness"])
-                    || int(options["LabConditional"]) || int(options["LabDeadline"]);
+                    || int(options["LabConditional"]) || int(options["LabDeadline"])
+                    || int(options["LabHorizon"]);
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }
