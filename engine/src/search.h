@@ -310,7 +310,8 @@ class Worker {
     ContinuationHistory (&continuationHistory)[2][2];
 
    private:
-    bool iterative_deepening(bool neutral = false);
+    bool iterative_deepening(bool neutral = false, Depth neutralDepth = 14);
+    void solve_relay();
     void predict_replies();
     Key plan_key(const Position&, int ply) const;
 
@@ -357,6 +358,18 @@ class Worker {
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
     Lab::RegretHead labRegret;
+    struct {
+        struct Path {
+            Move move = Move::none(), reply = Move::none();
+            PVMoves tail{};
+            Value value = VALUE_NONE;
+            int localCp = 0, rootCp = 0, selective = 0;
+            u64 forecast = 0, valuation = 0;
+        };
+        std::array<Path, 6> paths{};
+        bool active = false, inside = false, ready = false;
+        u64 tested = 0, solved = 0, nodes = 0, hits = 0, first = 0, second = 0;
+    } labRelay{};
     struct {
         bool active = false;
         int used = 0;

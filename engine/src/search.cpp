@@ -302,6 +302,11 @@ void Search::Worker::start_searching() {
                          && !int(options["LabOpenContact"]) && !int(options["LabPractical"])
                          && !int(options["LabQuietChecks"]);
     labConditional.active = canForecast && int(options["LabConditional"]);
+    labRelay = {};
+    labRelay.active = canForecast && int(options["LabRelay"]) && !labConditional.active
+                   && !int(options["LabHorizon"]) && !int(options["LabRunway"])
+                   && !int(options["LabDeadline"]) && !int(options["LabCanopy"])
+                   && rootPos.game_ply() < 155 && Lab::major_count(rootPos) >= 5;
     labCanopy = {};
     labCanopy.active = canForecast && int(options["LabCanopy"]) && !labConditional.active
                     && !int(options["LabRunway"]) && !int(options["LabDeadline"])
@@ -483,6 +488,28 @@ void Search::Worker::start_searching() {
                   << " next=" << h.tested << " entered=" << h.visits << " returned=" << h.used
                   << " resumed=" << h.fallback << " pv=" << h.full << detail << sync_endl;
     }
+    if (int(options["LabRelay"]))
+    {
+        const auto& r = bestThread->labRelay;
+        std::string detail;
+        for (usize i = 0; i < r.paths.size(); ++i)
+        {
+            const auto& b = r.paths[i];
+            const auto ix = std::to_string(i) + "=";
+            detail += " m" + ix + std::to_string(b.move.raw())
+                    + " r" + ix + std::to_string(b.reply.raw())
+                    + " n" + ix + std::to_string(b.forecast)
+                    + " f" + ix + std::to_string(b.tail.empty() ? 0 : b.tail[0].raw())
+                    + " w" + ix + std::to_string(b.valuation)
+                    + " v" + ix + std::to_string(b.tail.empty() ? 0 : 32001 + b.value)
+                    + " q" + ix + std::to_string(b.tail.empty() ? 0 : 65536 + b.localCp)
+                    + " p" + ix + std::to_string(b.tail.empty() ? 0 : 65536 + b.rootCp);
+        }
+        sync_cout << "info string lab-relay active=" << int(r.active) << " tested=" << r.tested
+                  << " solved=" << r.solved << " ready=" << int(r.ready) << " nodes=" << r.nodes
+                  << " hits=" << r.hits << " first=" << r.first << " second=" << r.second
+                  << detail << sync_endl;
+    }
     if (int(options["LabCanopy"]))
     {
         const auto& c = bestThread->labCanopy;
@@ -624,7 +651,7 @@ void Search::Worker::start_searching() {
 // Main iterative deepening loop. It calls search() repeatedly with increasing
 // depth until the allocated thinking time has been consumed, the user stops
 // the search, or the maximum search depth is reached.
-bool Search::Worker::iterative_deepening(bool neutral) {
+bool Search::Worker::iterative_deepening(bool neutral, Depth neutralDepth) {
 
     SearchManager* mainThread = (is_mainthread() && !neutral ? main_manager() : nullptr);
 
@@ -699,9 +726,17 @@ bool Search::Worker::iterative_deepening(bool neutral) {
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
            && !(limits.depth && mainThread && rootDepth >= limits.depth)
-           && !(neutral && rootDepth >= 14))
+           && !(neutral && rootDepth >= neutralDepth))
     {
         rootDepth++;
+        if (!neutral && labRelay.active && rootDepth == 17 && !rootMoves[0].is_inexact()
+            && !is_decisive(rootMoves[0].score)
+            && std::abs(UCIEngine::to_cp(rootMoves[0].score, rootPos)) <= 120)
+        {
+            solve_relay();
+            if (threads.stop)
+                break;
+        }
         if (!neutral && ((labConditional.active && rootDepth == 15 && Lab::major_count(rootPos) >= 3)
                          || (labHorizon.active && rootDepth == 17))
             && !rootMoves[0].is_inexact() && !is_decisive(rootMoves[0].score)
@@ -1095,6 +1130,113 @@ bool Search::Worker::iterative_deepening(bool neutral) {
 }
 
 
+// D16 nominates a bounded frontier. On each of those paths solve the
+// responder at ply one and then start a fresh valuation at ply two.
+// The only shared outputs are coordinates, the raw D15 value and its PV.
+// No alpha, history, pressure, optimism or TT entries cross child searches.
+void Search::Worker::solve_relay() {
+    auto& r = labRelay;
+    assert(rootDepth == 17 && r.active && !r.ready && threads.num_threads() == 1);
+    const u64 before = nodes;
+    const int initiative = labInitiative;
+    const auto recheck = labRootRecheck;
+    RootMoves parent;
+    parent.swap(rootMoves);
+    const usize count = std::min(parent.size(), r.paths.size());
+    std::vector<usize> queue;
+    for (usize i = 0; i < parent.size(); ++i)
+        queue.push_back(i);
+    std::stable_sort(queue.begin() + 2, queue.end(), [&](usize a, usize b) {
+        return parent[a].effort > parent[b].effort;
+    });
+
+    auto reset = [&] {
+        tt.clear_serial();
+        tt.new_search();
+        clear();
+        accumulatorStack.reset();
+        nmpMinPly = 0;
+        bestMoveChanges = 0;
+    };
+    auto solve = [&](int ply, u64& work) {
+        Value result = VALUE_NONE;
+        if (rootPos.rule_judge(result, ply) || result != VALUE_NONE || threads.stop)
+            return false;
+        rootMoves.clear();
+        for (Move m : MoveList<LEGAL>(rootPos))
+            rootMoves.emplace_back(m);
+        if (rootMoves.empty())
+            return false;
+        const Depth depth = ply == 1 ? 14 : 15;
+        rootPos.use_lab_natural_clock(false);
+        rootPos.use_lab_tension(false);
+        reset();
+        rootDepth = 0;
+        nodes = 0;
+        iterative_deepening(true, depth);
+        work = nodes;
+        r.nodes += work;
+        rootPos.use_lab_natural_clock(true);
+        rootPos.use_lab_tension(true);
+        const auto& line = rootMoves.front();
+        return !threads.stop && rootDepth == depth && !line.is_inexact() && !line.pv.empty()
+            && is_valid(line.score) && !is_decisive(line.score);
+    };
+
+    r.inside = true;
+    for (usize i = 0; i < count && !threads.stop; ++i)
+    {
+        auto& b = r.paths[i];
+        ++r.tested;
+        b.move = parent[queue[i]].pv[0];
+        StateInfo one, two;
+        rootPos.do_move(b.move, one);
+        ++r.nodes;
+        if (solve(1, b.forecast))
+        {
+            b.reply = rootMoves.front().pv[0];
+            rootPos.do_move(b.reply, two);
+            ++r.nodes;
+            if (solve(2, b.valuation))
+            {
+                const auto& line = rootMoves.front();
+                b.tail = line.pv;
+                b.value = line.score;
+                b.localCp = UCIEngine::to_cp(b.value, rootPos);
+                b.selective = line.selDepth;
+                ++r.solved;
+            }
+            rootPos.undo_move(b.reply);
+        }
+        rootPos.undo_move(b.move);
+        if (b.tail.empty())
+            break;  // Never mix a neutral tail with an adversarial fallback.
+        b.rootCp = UCIEngine::to_cp(b.value, rootPos);
+    }
+
+    r.inside = false;
+    rootPos.use_lab_natural_clock(true);
+    rootPos.use_lab_tension(true);
+    r.ready = !threads.stop && r.solved == count;
+    rootMoves.clear();
+    if (r.ready)
+        for (usize i = 0; i < count; ++i)
+            rootMoves.push_back(std::move(parent[queue[i]]));
+    else
+        rootMoves.swap(parent);
+    reset();
+    lowPlyHistory.fill(99);
+    for (Color color : {WHITE, BLACK})
+        for (int i = 0; i < UINT_16_HISTORY_SIZE; ++i)
+            mainHistory[color][i] = mainHistory[color][i] * 747 / 1024;
+    rootDepth = 17;
+    labInitiative = initiative;
+    labRootRecheck = recheck;
+    labRootLmr = {};
+    nodes = before + r.nodes;
+}
+
+
 // Internal iterative deepening one ply down. The single 16 MiB TT is
 // overwritten, not copied. No side search survives as a bound, score or
 // heuristic: only predicted moves can affect the main tree. At D17, a
@@ -1392,6 +1534,21 @@ Value Search::Worker::search(
         beta  = std::min(mate_in(ss->ply + 1), beta);
         if (alpha >= beta)
             return alpha;
+
+        // This memo belongs exclusively to the exact path one step below
+        // the final root. The normal repetition and mate-distance tests
+        // precede its use. No value is cached under a general position key.
+        if (PvNode && ss->ply == 1 && labRelay.ready && rootDepth == 17 && depth == 16)
+            for (const auto& b : labRelay.paths)
+                if (b.move == (ss - 1)->currentMove)
+                {
+                    assert(PvNode && b.reply && !b.tail.empty() && pvIdx <= 1);
+                    ss->pv->update(b.reply, &b.tail);
+                    selDepth = std::max(selDepth, b.selective + 2);
+                    ++labRelay.hits;
+                    ++(pvIdx ? labRelay.second : labRelay.first);
+                    return -b.value;
+                }
     }
 
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
@@ -1784,7 +1941,8 @@ moves_loop:  // When in check, search starts here
 
         ss->moveCount = ++moveCount;
 
-        if (rootNode && is_mainthread() && !labConditional.inside && nodes > NODES_LIMIT_OUTPUT)
+        if (rootNode && is_mainthread() && !labConditional.inside && !labRelay.inside
+            && nodes > NODES_LIMIT_OUTPUT)
             main_manager()->updates.onIter({depth, UCIEngine::move(move), moveCount + pvIdx});
         if (PvNode)
             (ss + 1)->pv = nullptr;
@@ -2081,7 +2239,13 @@ moves_loop:  // When in check, search starts here
         }
 
         // Apply the computed LMR
-        if (contest)
+        const bool relayPath = rootNode && labRelay.ready && finalRootCall;
+        if (relayPath)
+        {
+            newDepth = rootDepth - 1;
+            ss->reduction = 0;
+        }
+        else if (contest)
         {
             // Plain PVS: no cheap reduced gate and no LMR extension. These
             // scouts are NonPV throughout, so their node spans do not overlap.
@@ -2243,7 +2407,7 @@ moves_loop:  // When in check, search starts here
         // Step 20. For PV nodes only, do a full PV search on the first move
         // or after a fail high, otherwise let the parent node fail low with
         // value <= alpha and try another move.
-        if (PvNode && (moveCount == 1 || verifyReply || value > alpha))
+        if (PvNode && (moveCount == 1 || relayPath || verifyReply || value > alpha))
         {
             (ss + 1)->pv = &pv;
             (ss + 1)->pv->clear();
