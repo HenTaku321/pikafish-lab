@@ -91,6 +91,9 @@ class TranspositionTable {
     // Re-initialize memory, multithreaded
     void clear(ThreadPool& threads);
 
+    // Called only by the sole running worker, which cannot enqueue a job on itself.
+    void clear_serial();
+
     // Must be called at the beginning of each root search to track entry aging
     void new_search();
 

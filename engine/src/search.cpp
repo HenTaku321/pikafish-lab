@@ -262,6 +262,18 @@ void Search::Worker::start_searching() {
                     && rootPos.uses_lab_tension() && rootPos.uses_lab_natural_clock()
                     && !labFocus && !labReturn.active && !int(options["LabFrontier"])
                     && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
+    labConditional = {};
+    labConditional.active = int(options["LabConditional"]) && limits.depth == 17
+                         && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+                         && threads.num_threads() == 1 && int(options["Hash"]) == 16
+                         && !limits.use_time_management() && !limits.movetime && !limits.nodes
+                         && !limits.mate && !limits.ponderMode && !limits.infinite
+                         && int(options["LabFullRootDepth"]) && rootPos.uses_lab_natural_clock()
+                         && rootPos.uses_lab_tension() && !labFocus && !labReturn.active
+                         && !labRegret.enabled && !int(options["LabWitness"])
+                         && !int(options["LabFrontier"]) && !int(options["LabReply"])
+                         && !int(options["LabOpenContact"]) && !int(options["LabPractical"])
+                         && !int(options["LabQuietChecks"]);
     labWitness = {};
     labWitness.active = int(options["LabWitness"]) && limits.depth == 17
                      && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -401,6 +413,23 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabConditional"]))
+    {
+        const auto& c = bestThread->labConditional;
+        std::string detail;
+        for (usize i = 0; i < c.branches.size(); ++i)
+        {
+            const auto& b = c.branches[i];
+            const auto key = std::to_string(i) + "=";
+            detail += " m" + key + std::to_string(b.move.raw())
+                    + " r" + key + std::to_string(b.reply.raw())
+                    + " n" + key + std::to_string(b.nodes);
+        }
+        sync_cout << "info string lab-conditional active=" << int(c.active)
+                  << " targets=" << c.targets << " tested=" << c.tested << " nodes=" << c.nodes
+                  << " visits=" << c.visits << " used=" << c.used << " fallback=" << c.fallback
+                  << " full=" << c.full << detail << sync_endl;
+    }
     if (int(options["LabWitness"]))
     {
         const auto& w = bestThread->labWitness;
@@ -483,9 +512,9 @@ void Search::Worker::start_searching() {
 // Main iterative deepening loop. It calls search() repeatedly with increasing
 // depth until the allocated thinking time has been consumed, the user stops
 // the search, or the maximum search depth is reached.
-bool Search::Worker::iterative_deepening() {
+bool Search::Worker::iterative_deepening(bool neutral) {
 
-    SearchManager* mainThread = (is_mainthread() ? main_manager() : nullptr);
+    SearchManager* mainThread = (is_mainthread() && !neutral ? main_manager() : nullptr);
 
     PVMoves pv;
 
@@ -526,7 +555,7 @@ bool Search::Worker::iterative_deepening() {
             mainThread->iterValue.fill(mainThread->bestPreviousScore);
     }
 
-    usize multiPV = usize(options["MultiPV"]);
+    usize multiPV = neutral ? 1 : usize(options["MultiPV"]);
     const bool rivalPair = (labFocus & 32) && multiPV == 2 && !rootPos.checkers()
                         && Lab::major_count(rootPos) > 4;
     labThreat.active = (labFocus & 128) && multiPV == 2 && rootMoves.size() >= 2
@@ -534,11 +563,11 @@ bool Search::Worker::iterative_deepening() {
     labOpenContact.active = int(options["LabOpenContact"]) && !labFocus && !labEndgame
                          && int(options["MultiPV"]) == 2 && multiPV == 2 && rootMoves.size() >= 2
                          && !rootPos.checkers() && Lab::major_count(rootPos) > 4;
-    if (Lab::enabled(options))
+    if (!neutral && Lab::enabled(options))
         multiPV = std::max(multiPV, usize(2));
-    const int pressure = options["LabPressure"];
-    const bool fullRootDepth = int(options["LabFullRootDepth"]) != 0;
-    labInitiative = Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
+    const int pressure = neutral ? 0 : int(options["LabPressure"]);
+    const bool fullRootDepth = !neutral && int(options["LabFullRootDepth"]) != 0;
+    labInitiative = !neutral && Lab::major_count(rootPos) > 2 ? int(options["LabInitiative"]) : 0;
     labRootLmr = {};
     labRootRecheck = {};
     labRootRecheck.enabled = fullRootDepth && int(options["LabRootRecheck"]) != 0;
@@ -557,9 +586,18 @@ bool Search::Worker::iterative_deepening() {
 
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
-           && !(limits.depth && mainThread && rootDepth >= limits.depth))
+           && !(limits.depth && mainThread && rootDepth >= limits.depth)
+           && !(neutral && rootDepth >= 14))
     {
         rootDepth++;
+        if (!neutral && labConditional.active && rootDepth == 15 && Lab::major_count(rootPos) >= 3
+            && !rootMoves[0].is_inexact() && !is_decisive(rootMoves[0].score)
+            && UCIEngine::to_cp(rootMoves[0].score, rootPos) <= 150)
+        {
+            predict_replies();
+            if (threads.stop)
+                break;
+        }
         const bool finalIteration = limits.depth && rootDepth == limits.depth;
         const bool keepRootDepth  = finalIteration && fullRootDepth;
         Depth      minRootDepth   = rootDepth;
@@ -943,6 +981,81 @@ bool Search::Worker::iterative_deepening() {
 }
 
 
+// Internal iterative deepening one ply down. The single 16 MiB TT is
+// overwritten, not copied. No side search survives as a bound, score or
+// heuristic: only the first predicted reply can affect the main tree.
+void Search::Worker::predict_replies() {
+    auto& c = labConditional;
+    assert(threads.num_threads() == 1 && rootDepth == 15 && !c.inside);
+    c.inside = true;
+    const int initiative = labInitiative;
+    const auto recheck = labRootRecheck;
+    const u64 before = nodes;
+    RootMoves parent;
+    parent.swap(rootMoves);
+    std::vector<const RootMove*> ranked;
+    for (const auto& rm : parent)
+        ranked.push_back(&rm);
+    std::stable_sort(ranked.begin() + 2, ranked.end(), [](const auto* a, const auto* b) {
+        return a->effort > b->effort;
+    });
+
+    auto reset = [&]() {
+        tt.clear_serial();
+        tt.new_search();
+        clear();
+        accumulatorStack.reset();
+        nmpMinPly = 0;
+        bestMoveChanges = 0;
+    };
+    rootPos.use_lab_natural_clock(false);
+    rootPos.use_lab_tension(false);
+    for (const auto* rm : ranked)
+    {
+        if (c.targets == c.branches.size() || threads.stop)
+            break;
+        auto& b = c.branches[c.targets++];
+        b.move = rm->pv[0];
+        StateInfo st;
+        rootPos.do_move(b.move, st);
+        rootMoves.clear();
+        for (Move m : MoveList<LEGAL>(rootPos))
+            rootMoves.emplace_back(m);
+        if (!rootMoves.empty())
+        {
+            reset();
+            // Draw jitter and tie breaking use the node count relative to
+            // this child. Restore the full sum before the next main PV.
+            nodes = 0;
+            rootDepth = 0;
+            iterative_deepening(true);
+            b.nodes = nodes;
+            if (!threads.stop && rootDepth == 14)
+            {
+                b.reply = rootMoves.front().pv[0];
+                ++c.tested;
+            }
+        }
+        c.nodes += 1 + b.nodes;
+        rootPos.undo_move(b.move);
+    }
+    rootMoves.swap(parent);
+    rootPos.use_lab_natural_clock(true);
+    rootPos.use_lab_tension(true);
+    reset();
+    lowPlyHistory.fill(99);
+    for (Color color : {WHITE, BLACK})
+        for (int i = 0; i < UINT_16_HISTORY_SIZE; ++i)
+            mainHistory[color][i] = mainHistory[color][i] * 747 / 1024;
+    rootDepth = 15;
+    labInitiative = initiative;
+    labRootRecheck = recheck;
+    labRootLmr = {};
+    nodes = before + c.nodes;
+    c.inside = false;
+}
+
+
 void Search::Worker::do_move(Position& pos, const Move move, StateInfo& st, Stack* const ss) {
     do_move(pos, move, st, pos.gives_check(move), pos.capture(move), ss);
 }
@@ -1139,6 +1252,8 @@ Value Search::Worker::search(
     // Step 4. Transposition table lookup
     excludedMove                   = ss->excludedMove;
     posKey                         = pos.search_key();
+    if (rootNode && labConditional.tested && rootDepth >= 15)
+        posKey ^= make_key(0x4C6162436F6E6401ULL);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -1178,6 +1293,41 @@ Value Search::Worker::search(
         ttWriter.write(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
                        unadjustedStaticEval, tt.generation());
     }
+
+    // The normal terminal, repetition and mate-distance checks above still
+    // apply. Never cache a reply-conditioned bound at an adversarial node.
+    if constexpr (!rootNode)
+        if (ss->ply == 1 && rootDepth >= 15 && labConditional.tested && depth >= 2 && !excludedMove)
+            for (const auto& b : labConditional.branches)
+                if (b.move == (ss - 1)->currentMove && b.reply && pos.pseudo_legal(b.reply)
+                    && pos.legal(b.reply))
+                {
+                    ++labConditional.visits;
+                    const Stack saved = *ss;
+                    ss->moveCount = 1;
+                    ss->reduction = 0;
+                    if (PvNode)
+                        (ss + 1)->pv = &pv;
+                    do_move(pos, b.reply, st, ss);
+                    value = -search<PvNode ? PV : NonPV>(pos, ss + 1, -beta, -alpha, depth - 1,
+                                                         !PvNode && !cutNode);
+                    undo_move(pos, b.reply);
+                    if (threads.stop)
+                        return VALUE_ZERO;
+                    if (is_decisive(value))
+                    {
+                        // A conditional mate must not be reported as forced.
+                        ++labConditional.fallback;
+                        *ss = saved;
+                        pv.clear();
+                        break;
+                    }
+                    if (PvNode)
+                        ss->pv->update(b.reply, &pv);
+                    ++labConditional.used;
+                    labConditional.full += PvNode;
+                    return value;
+                }
 
     // Set up the improving flag, which is true if current static evaluation is
     // bigger than the previous static evaluation at our turn (if we were in
@@ -1467,7 +1617,7 @@ moves_loop:  // When in check, search starts here
 
         ss->moveCount = ++moveCount;
 
-        if (rootNode && is_mainthread() && nodes > NODES_LIMIT_OUTPUT)
+        if (rootNode && is_mainthread() && !labConditional.inside && nodes > NODES_LIMIT_OUTPUT)
             main_manager()->updates.onIter({depth, UCIEngine::move(move), moveCount + pvIdx});
         if (PvNode)
             (ss + 1)->pv = nullptr;

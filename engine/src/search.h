@@ -310,7 +310,8 @@ class Worker {
     ContinuationHistory (&continuationHistory)[2][2];
 
    private:
-    bool iterative_deepening();
+    bool iterative_deepening(bool neutral = false);
+    void predict_replies();
 
     void do_move(Position& pos, const Move move, StateInfo& st, Stack* const ss);
     void do_move(Position&    pos,
@@ -355,6 +356,15 @@ class Worker {
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
     Lab::RegretHead labRegret;
+    struct {
+        struct Branch {
+            Move move = Move::none(), reply = Move::none();
+            u64 nodes = 0;
+        };
+        std::array<Branch, 8> branches{};
+        bool active = false, inside = false;
+        u64 targets = 0, tested = 0, nodes = 0, visits = 0, used = 0, fallback = 0, full = 0;
+    } labConditional{};
     struct {
         bool active = false, inside = false;
         int used = 0;

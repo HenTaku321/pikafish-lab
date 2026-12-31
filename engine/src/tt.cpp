@@ -199,6 +199,12 @@ void TranspositionTable::resize(usize mbSize, ThreadPool& threads) {
 }
 
 
+void TranspositionTable::clear_serial() {
+    generation8 = 0;
+    std::memset(static_cast<void*>(table), 0, clusterCount * sizeof(Cluster));
+}
+
+
 // Initializes the entire transposition table to zero, in a multi-threaded way
 void TranspositionTable::clear(ThreadPool& threads) {
     generation8             = 0;
