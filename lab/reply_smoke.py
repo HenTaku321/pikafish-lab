@@ -22,7 +22,7 @@ def check(binary,net):
             valid = depth==17 and width==2
             tries = []
             for enabled in (False,True,False):
-                proc.configure(LabReply=enabled)
+                proc.configure(LabReply='true' if enabled else 'false')
                 captured = []
                 line = uci.search(proc,hist,depth,width,capture=captured)
                 uci.check_root_depth(line,1)
