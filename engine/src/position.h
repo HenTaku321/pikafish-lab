@@ -161,7 +161,16 @@ class Position {
 
     // Accessing hash keys
     Key key() const;
-    Key search_key() const { return key() ^ labSearchSalt; }
+    // Optimistic upper bound on natural-clock progress by the match horizon.
+    // This affects neither the rule judge nor the policy / repetition keys.
+    void use_lab_deadline(bool enabled) { labDeadline = enabled; }
+    bool lab_shortfall() const {
+        return labDeadline && labNaturalClock && !st->labClockAfterNull
+            && gamePly + LabNaturalLimit > 272 + std::max(st->labNatural[WHITE], st->labNatural[BLACK]);
+    }
+    Key search_key() const {
+        return key() ^ labSearchSalt ^ (lab_shortfall() ? make_key(0x4C61624465616401ULL) : 0);
+    }
     Key prefetch_key(Move m) const;
     Key pawn_key() const;
     Key minor_piece_key() const;
@@ -228,6 +237,7 @@ class Position {
     int        gamePly;
     Color      sideToMove;
     bool       labNaturalClock;
+    bool       labDeadline;
     Color      labTensionSide;
     // Only the search TT uses this key; repetition and policy seeding do not.
     Key        labSearchSalt;

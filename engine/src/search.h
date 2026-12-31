@@ -357,6 +357,11 @@ class Worker {
     Lab::ReturnHead labReturn;
     Lab::RegretHead labRegret;
     struct {
+        bool active = false;
+        u64 seen = 0, tested = 0, units = 0, capped = 0, opposite = 0;
+        int ply = 0, red = 0, black = 0, turn = 0, before = 0, after = 0;
+    } labDeadline{};
+    struct {
         struct Branch {
             Move move = Move::none(), reply = Move::none();
             u64 nodes = 0;

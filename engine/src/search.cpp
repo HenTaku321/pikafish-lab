@@ -262,6 +262,16 @@ void Search::Worker::start_searching() {
                     && rootPos.uses_lab_tension() && rootPos.uses_lab_natural_clock()
                     && !labFocus && !labReturn.active && !int(options["LabFrontier"])
                     && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
+    labDeadline = {};
+    labDeadline.active = int(options["LabDeadline"]) && limits.depth == 17
+                      && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+                      && int(options["LabFullRootDepth"]) && rootPos.uses_lab_natural_clock()
+                      && rootPos.uses_lab_tension() && !labFocus && !labReturn.active
+                      && !labRegret.enabled && !int(options["LabWitness"])
+                      && !int(options["LabFrontier"]) && !int(options["LabReply"])
+                      && !int(options["LabOpenContact"]) && !int(options["LabConditional"])
+                      && 155 <= rootPos.game_ply() && rootPos.game_ply() < 272;
+    rootPos.use_lab_deadline(labDeadline.active);
     labConditional = {};
     labConditional.active = int(options["LabConditional"]) && limits.depth == 17
                          && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -413,6 +423,15 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabDeadline"]))
+    {
+        const auto& d = bestThread->labDeadline;
+        sync_cout << "info string lab-deadline active=" << int(d.active) << " seen=" << d.seen
+                  << " tested=" << d.tested << " units=" << d.units << " capped=" << d.capped
+                  << " opposite=" << d.opposite << " ply=" << d.ply << " red=" << d.red
+                  << " black=" << d.black << " turn=" << d.turn << " before=" << d.before
+                  << " after=" << d.after << sync_endl;
+    }
     if (int(options["LabConditional"]))
     {
         const auto& c = bestThread->labConditional;
@@ -2706,8 +2725,34 @@ Value Search::Worker::evaluate(const Position& pos) {
         ++labReserve.hits;
         labReserve.units += cost;
     }
+    // Only static leaf values, and never when a null move has invalidated
+    // the clock. Reaching a mate or repetition still uses the exact rule score.
+    auto finish = [&](Value v) {
+        if (!pos.lab_shortfall())
+            return v;
+        auto& d = labDeadline;
+        ++d.seen;
+        const int cost = std::min(192, std::max(0, 576 - std::abs(v)) / 2);
+        if (!cost)
+            return v;
+        const int adjusted = v - sign * cost;
+        if (!d.tested)
+        {
+            d.ply = pos.game_ply();
+            d.red = pos.lab_natural_count(WHITE);
+            d.black = pos.lab_natural_count(BLACK);
+            d.turn = sign < 0;
+            d.before = v + 1024;
+            d.after = adjusted + 1024;
+        }
+        ++d.tested;
+        d.units += cost;
+        d.capped += cost == 192;
+        d.opposite += sign < 0;
+        return adjusted;
+    };
     if (balance <= 0)
-        return value + sign * extra;
+        return finish(value + sign * extra);
 
     // Reward the first unilateral breach of an initially intact palace.
     // Keep our own shell and enough major pieces to exploit the opening.
@@ -2747,7 +2792,7 @@ Value Search::Worker::evaluate(const Position& pos) {
         labTrade.saturated += cost != 0 && material == FullMaterial;
         labTrade.units += cost;
     }
-    return value + sign * (bonus + extra);
+    return finish(value + sign * (bonus + extra));
 }
 
 namespace {
