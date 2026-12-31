@@ -77,6 +77,7 @@ int invasion_space(const Position& pos, Color us) {
 constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
 constexpr Value LAB_TENSION_FULL = 3 * KnightValue;
 constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
+constexpr Key LAB_SCARCE_KEY = 0x75db7f429c3b1e06ULL;
 
 // The two moves come from a completed principal variation. A quiet first
 // move vacates one square and can itself be captured on its destination.
@@ -315,6 +316,13 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labScarce = {};
+    labScarce.active = canForecast && int(options["LabScarce"]) && !labConditional.active
+                    && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                    && !int(options["LabRunway"]) && !int(options["LabRelay"])
+                    && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+                    && !int(options["LabCapital"]) && !int(options["LabSettlement"]);
+    labScarce.start = rootPos.game_ply();
     labSettlement = {};
     labSettlement.active = canForecast && int(options["LabSettlement"]) && !labConditional.active
                         && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -587,6 +595,17 @@ void Search::Worker::start_searching() {
                   << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
                   << detail << sync_endl;
+    }
+    if (int(options["LabScarce"]))
+    {
+        const auto& r = bestThread->labScarce;
+        sync_cout << "info string lab-scarce active=" << int(r.active) << " marked=" << int(r.marked)
+                  << " tested=" << r.tested << " pv=" << r.pv << " front=" << r.front
+                  << " plies=" << r.plies << " depths=" << r.depths << " nodes=" << r.nodes
+                  << " seen=" << r.seen << " changed=" << r.changed << " units=" << r.units
+                  << " behind=" << r.behind << " other=" << r.other
+                  << " before0=" << r.first[0].before << " after0=" << r.first[0].after
+                  << " before1=" << r.first[1].before << " after1=" << r.first[1].after << sync_endl;
     }
     if (int(options["LabSettlement"]))
     {
@@ -1540,6 +1559,8 @@ void Search::Worker::clear() {
 
 
 Key Search::Worker::plan_key(const Position& pos, int ply) const {
+    if (labScarce.marked)
+        return pos.search_key() ^ LAB_SCARCE_KEY;
     // The position between conditional replies has a different minimax
     // objective than an identical board reached deeper in the search.
     if (labHorizon.tested && rootDepth == 17 && (ply == 1 || ply == 2))
@@ -2161,6 +2182,7 @@ moves_loop:  // When in check, search starts here
             }
         }
 
+        bool scarce = false;
         // Step 16. Singular Extensions
         //
         // We check for "only moves": if one move fails high on (alpha, beta) but all
@@ -2186,6 +2208,13 @@ moves_loop:  // When in check, search starts here
 
             if (value < singularBeta)
             {
+                // Distinguish a difficult quiet defense from a forcing reply.
+                // An excluded search is evidence of scarcity, not a proof.
+                // A null move changes stack depth but not game_ply().
+                scarce = labScarce.active && !labScarce.marked && rootDepth >= 10
+                      && depth >= 7 && depth <= 17 && (ss->ply & 1) && ss->ply <= 9
+                      && us != pos.lab_tension_side() && !priorCapture && !ss->inCheck
+                      && !capture && !givesCheck && pos.game_ply() == labScarce.start + ss->ply;
                 int corrValAdj   = std::abs(correctionValue) / 265717;
                 int doubleMargin = -3 + 230 * PvNode - 173 * !ttCapture - corrValAdj
                                  - 1079 * ttMoveHistory / 134272 - (ss->ply > rootDepth) * 42;
@@ -2260,7 +2289,7 @@ moves_loop:  // When in check, search starts here
                     labReply.alternate += challenger != Move::none();
                 }
             }
-        u64 nodeCount = rootNode || verifyReply || contest ? u64(nodes) : 0;
+        u64 nodeCount = rootNode || verifyReply || contest || scarce ? u64(nodes) : 0;
 
         // SEE is defined on the parent. Do not extend an already full-depth move.
         const bool spareLatePly = labEndgame && PvNode && ss->ply < 6 && !ss->inCheck
@@ -2281,6 +2310,19 @@ moves_loop:  // When in check, search starts here
             ++labOpenContact.eligible;
 
         // Step 17. Make the move
+        // The whole scout / research sequence for this edge gets one mark.
+        // Sibling moves, including the alternatives above, do not inherit it.
+        if (scarce)
+        {
+            auto& r = labScarce;
+            assert(!r.marked);
+            r.marked = true;
+            ++r.tested;
+            r.pv += PvNode;
+            r.front += ss->ply == 1;
+            r.plies += ss->ply;
+            r.depths += newDepth + 1;  // Original depth before the singular extension
+        }
         do_move(pos, move, st, givesCheck, capture, ss);
 
         // Add extension to new depth
@@ -2540,6 +2582,12 @@ moves_loop:  // When in check, search starts here
 
         // Step 21. Undo move
         undo_move(pos, move);
+        if (scarce)
+        {
+            assert(labScarce.marked);
+            labScarce.marked = false;
+            labScarce.nodes += u64(nodes) - nodeCount;
+        }
 
         assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);
 
@@ -2881,7 +2929,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
     // Step 3. Transposition table lookup
     // Capture-only and checking qsearch have different available moves. Keep
     // their bounds separate, including between this node and its descendants.
-    posKey                         = pos.search_key() ^ (tryQuietChecks ? LAB_QCHECK_KEY : 0);
+    posKey                         = pos.search_key() ^ (tryQuietChecks ? LAB_QCHECK_KEY : 0)
+                                   ^ (labScarce.marked ? LAB_SCARCE_KEY : 0);
     auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
 
     ss->ttHit    = ttHit;
@@ -3213,6 +3262,23 @@ Value Search::Worker::evaluate(const Position& pos) {
     // Only static leaf values, and never when a null move has invalidated
     // the clock. Reaching a mate or repetition still uses the exact rule score.
     auto finish = [&](Value v) {
+        if (labScarce.marked)
+        {
+            auto& r = labScarce;
+            ++r.seen;
+            const int bonus = std::abs(v) > 4096 ? 0 : std::clamp((384 - sign * v) / 8, 0, 96);
+            if (!bonus)
+                return v;
+            auto& s = r.first[sign < 0];
+            const Value adjusted = v + sign * bonus;
+            if (!s.before)
+                s = {8192 + v, 8192 + adjusted};
+            ++r.changed;
+            r.units += bonus;
+            r.other += sign < 0;
+            r.behind += sign * v < 0;
+            return adjusted;
+        }
         if (labCapital.active)
         {
             const int margin = pos.lab_runway();

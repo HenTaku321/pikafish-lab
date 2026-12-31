@@ -398,6 +398,16 @@ class Worker {
         u64 raised = 0, cut = 0, outer = 0, nodes = 0;
     } labSettlement{};
     struct {
+        bool active = false, marked = false;
+        int start = 0;
+        u64 tested = 0, pv = 0, front = 0, plies = 0, depths = 0, nodes = 0;
+        u64 seen = 0, changed = 0, units = 0, behind = 0, other = 0;
+        struct Sample {
+            int before = 0, after = 0;
+        };
+        std::array<Sample, 2> first{};
+    } labScarce{};
+    struct {
         bool active = false;
         int home = 0, away = 0;
         u64 seen = 0, tested = 0, gain = 0, charge = 0, late = 0;
