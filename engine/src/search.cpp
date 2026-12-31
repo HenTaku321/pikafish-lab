@@ -316,6 +316,14 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labLattice = {};
+    labLattice.active = canForecast && int(options["LabLattice"]) && !labConditional.active
+                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                     && !int(options["LabRunway"]) && !int(options["LabRelay"])
+                     && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+                     && !int(options["LabCapital"]) && !int(options["LabSettlement"])
+                     && !int(options["LabScarce"]) && !int(options["LabEncore"])
+                     && !int(options["LabLagged"]);
     labLagged = Lagged{};
     if (canForecast && int(options["LabLagged"]) && !labConditional.active
         && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -609,6 +617,21 @@ void Search::Worker::start_searching() {
         sync_cout << "info string lab-canopy active=" << int(c.active) << " tested=" << c.tested
                   << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
+                  << detail << sync_endl;
+    }
+    if (int(options["LabLattice"]))
+    {
+        const auto& l = bestThread->labLattice;
+        std::string detail;
+        for (usize i = 0; i < l.levels.size(); ++i)
+            detail += " ply" + std::to_string(i) + "=" + std::to_string(l.levels[i]);
+        for (usize i = 0; i < l.charges.size(); ++i)
+            detail += " fee" + std::to_string(i) + "=" + std::to_string(l.charges[i]);
+        sync_cout << "info string lab-lattice active=" << int(l.active)
+                  << " tested=" << l.tested << " starts=" << l.starts << " second=" << l.second
+                  << " pv=" << l.pv << " cut=" << l.cut << " all=" << l.all << " odd=" << l.odd
+                  << " inherited=" << l.inherited << " spent=" << l.spent << " ranks=" << l.ranks
+                  << " depths=" << l.depths << " scouts=" << l.scouts << " raised=" << l.raised
                   << detail << sync_endl;
     }
     if (int(options["LabLagged"]))
@@ -1708,7 +1731,7 @@ Key Search::Worker::plan_key(const Position& pos, int ply) const {
 // Main search function for both PV and non-PV nodes
 template<NodeType nodeType>
 Value Search::Worker::search(
-  Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, const bool cutNode) {
+  Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, const bool cutNode, int pathCost) {
 
     constexpr bool PvNode   = nodeType != NonPV;
     constexpr bool rootNode = nodeType == Root;
@@ -1933,6 +1956,17 @@ Value Search::Worker::search(
     improving         = ss->staticEval > (ss - 2)->staticEval;
     opponentWorsening = ss->staticEval > -(ss - 1)->staticEval;
 
+    // A classical PVS core in the last iteration. The caller passes the
+    // cost by value. All ordinary recursive calls default to outside (4).
+    const int inherited = rootNode ? 0 : pathCost;
+    const bool core = labLattice.active && rootDepth == 17 && ss->ply < 7 && inherited <= 3;
+    if (core)
+    {
+        assert(!excludedMove && depth == 17 - ss->ply);
+        labLattice.starts += rootNode;
+        goto moves_loop;
+    }
+
     // Hindsight adjustment of reductions based on static evaluation difference
     if (priorReduction >= 3 && !opponentWorsening)
         depth++;
@@ -2148,7 +2182,7 @@ moves_loop:  // When in check, search starts here
 
     // Step 13. A small ProbCut idea
     probCutBeta = beta + 470;
-    if (!unsupported && (ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
+    if (!core && !unsupported && (ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value))
         return probCutBeta;
 
@@ -2225,6 +2259,13 @@ moves_loop:  // When in check, search starts here
 
         ss->moveCount = ++moveCount;
 
+        // Legal rank costs floor(log2(rank)), saturating just outside
+        // the budget. The fringe still competes under normal selectivity.
+        const int charge = moveCount == 1 ? 0 : moveCount < 4 ? 1 : moveCount < 8 ? 2
+                                                 : moveCount < 16 ? 3 : 4;
+        const bool protectedEdge = core && inherited + charge <= 3;
+        const int nextCost = protectedEdge ? inherited + charge : 4;
+
         if (rootNode && is_mainthread() && !labConditional.inside && !labRelay.inside
             && nodes > NODES_LIMIT_OUTPUT)
             main_manager()->updates.onIter({depth, UCIEngine::move(move), moveCount + pvIdx});
@@ -2270,7 +2311,7 @@ moves_loop:  // When in check, search starts here
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
-        if (!contest && !rootNode && pos.major_material(us) && !is_loss(bestValue))
+        if (!protectedEdge && !contest && !rootNode && pos.major_material(us) && !is_loss(bestValue))
         {
             // Skip quiet moves if movecount exceeds our threshold
             if (moveCount >= (3 + depth * depth) / (2 - improving))
@@ -2348,7 +2389,7 @@ moves_loop:  // When in check, search starts here
         //
         // (*Scaler) Generally, higher singularBeta (i.e closer to ttValue)
         // and lower extension margins scale well.
-        if (!rootNode && move == ttData.move && !excludedMove && depth >= 5 + ss->ttPv
+        if (!core && !rootNode && move == ttData.move && !excludedMove && depth >= 5 + ss->ttPv
             && is_valid(ttData.value) && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
             && ttData.depth >= depth - 3 && !is_shuffling(move, ss, pos) && !seekMate)
         {
@@ -2545,7 +2586,31 @@ moves_loop:  // When in check, search starts here
 
         // Apply the computed LMR
         const bool relayPath = rootNode && labRelay.ready && finalRootCall;
-        if (relayPath)
+        if (protectedEdge)
+        {
+            auto& l = labLattice;
+            ++l.tested;
+            ++l.levels[ss->ply];
+            ++l.charges[charge];
+            l.second += pvIdx == 1;
+            l.pv += PvNode;
+            l.cut += cutNode;
+            l.all += allNode;
+            l.odd += ss->ply & 1;
+            l.inherited += inherited;
+            l.spent += nextCost;
+            l.ranks += moveCount;
+            l.depths += newDepth;
+            assert(newDepth == 16 - ss->ply);
+            ss->reduction = 0;
+            if (!PvNode || moveCount > 1)
+            {
+                ++l.scouts;
+                value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode, nextCost);
+                l.raised += value > alpha;
+            }
+        }
+        else if (relayPath)
         {
             newDepth = rootDepth - 1;
             ss->reduction = 0;
@@ -2731,7 +2796,7 @@ moves_loop:  // When in check, search starts here
                     || ttData.depth > 1))
                 newDepth = std::max(newDepth, 1);
 
-            value = -search<PV>(pos, ss + 1, -beta, -alpha, newDepth, false);
+            value = -search<PV>(pos, ss + 1, -beta, -alpha, newDepth, false, nextCost);
             if (verifyReply)
             {
                 labReply.nodes += u64(nodes) - nodeCount;

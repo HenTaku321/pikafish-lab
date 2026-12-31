@@ -330,7 +330,8 @@ class Worker {
     // This is the main search function, for both PV and non-PV nodes
     template<NodeType nodeType>
     Value
-    search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, const bool cutNode);
+    search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, const bool cutNode,
+           int pathCost = 4);
 
     // Quiescence search function, which is called by the main search
     template<NodeType nodeType>
@@ -433,6 +434,13 @@ class Worker {
         void learn(const Position&, const Stack*, Value, Value, Bound);
         Value apply(const Position&, const Stack*, Value, Depth, bool);
     } labLagged{};
+    struct {
+        bool active = false;
+        u64 tested = 0, starts = 0, second = 0, pv = 0, cut = 0, all = 0, odd = 0;
+        u64 inherited = 0, spent = 0, ranks = 0, depths = 0, scouts = 0, raised = 0;
+        std::array<u64, 7> levels{};
+        std::array<u64, 4> charges{};
+    } labLattice{};
     struct {
         bool active = false;
         int home = 0, away = 0;
