@@ -363,6 +363,14 @@ class Worker {
         int ply = 0, red = 0, black = 0, turn = 0, before = 0, after = 0;
     } labDeadline{};
     struct {
+        bool active = false;
+        int home = 0, away = 0;
+        u64 seen = 0, tested = 0, gain = 0, charge = 0, late = 0;
+        struct Sample {
+            int ply = 0, red = 0, black = 0, turn = 0, ours = 0, theirs = 0, before = 0, after = 0;
+        } first[2]{};
+    } labRunway{};
+    struct {
         struct Continuation {
             Move move = Move::none(), reply = Move::none();
             u64 nodes = 0;

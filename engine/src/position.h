@@ -164,12 +164,23 @@ class Position {
     // Optimistic upper bound on natural-clock progress by the match horizon.
     // This affects neither the rule judge nor the policy / repetition keys.
     void use_lab_deadline(bool enabled) { labDeadline = enabled; }
+    void use_lab_runway(bool enabled) { labRunway = enabled; }
+    // -9 is outside the quantized domain: no timing estimate after a null.
+    int lab_runway() const {
+        if (!labRunway || !labNaturalClock || st->labClockAfterNull)
+            return -9;
+        const int margin = 272 - gamePly - LabNaturalLimit + std::max(st->labNatural[WHITE], st->labNatural[BLACK]);
+        return std::max(-8, std::min(64, margin));
+    }
     bool lab_shortfall() const {
         return labDeadline && labNaturalClock && !st->labClockAfterNull
             && gamePly + LabNaturalLimit > 272 + std::max(st->labNatural[WHITE], st->labNatural[BLACK]);
     }
     Key search_key() const {
-        return key() ^ labSearchSalt ^ (lab_shortfall() ? make_key(0x4C61624465616401ULL) : 0);
+        Key salt = lab_shortfall() ? make_key(0x4C61624465616401ULL) : 0;
+        if (labRunway)
+            salt ^= make_key(0x4C616252756E0000ULL + u64(lab_runway() + 9));
+        return key() ^ labSearchSalt ^ salt;
     }
     Key prefetch_key(Move m) const;
     Key pawn_key() const;
@@ -238,6 +249,7 @@ class Position {
     Color      sideToMove;
     bool       labNaturalClock;
     bool       labDeadline;
+    bool       labRunway;
     Color      labTensionSide;
     // Only the search TT uses this key; repetition and policy seeding do not.
     Key        labSearchSalt;

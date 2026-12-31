@@ -57,6 +57,23 @@ using namespace Search;
 namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
+
+// Distinct empty landing points across the river, with a second vote for
+// coordinated access. For quiet moves the cannon slides just like a rook.
+int invasion_space(const Position& pos, Color us) {
+    const Bitboard landing = HalfBB[~us] & ~pos.pieces() & ~pos.attacks_by<PAWN>(~us);
+    Bitboard pieces = pos.pieces(us, ROOK, CANNON, KNIGHT);
+    Bitboard once = 0, twice = 0;
+    while (pieces)
+    {
+        const Square s = pop_lsb(pieces);
+        const PieceType pt = type_of(pos.piece_on(s)) == KNIGHT ? KNIGHT : ROOK;
+        const Bitboard reach = Attacks::attacks_bb(pt, s, pos.pieces()) & landing;
+        twice |= once & reach;
+        once |= reach;
+    }
+    return std::min(24, popcount(once) + popcount(twice));
+}
 constexpr Value LAB_ROOT_LMR_MARGIN = 32;  // Internal units, not displayed centipawns.
 constexpr Value LAB_TENSION_FULL = 3 * KnightValue;
 constexpr Key LAB_QCHECK_KEY = 0x26de5b336a8173dfULL;
@@ -285,6 +302,16 @@ void Search::Worker::start_searching() {
                          && !int(options["LabOpenContact"]) && !int(options["LabPractical"])
                          && !int(options["LabQuietChecks"]);
     labConditional.active = canForecast && int(options["LabConditional"]);
+    labRunway = {};
+    labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
+                    && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                    && rootPos.game_ply() < 272;
+    rootPos.use_lab_runway(labRunway.active);
+    if (labRunway.active)
+    {
+        labRunway.home = invasion_space(rootPos, rootPos.side_to_move());
+        labRunway.away = invasion_space(rootPos, ~rootPos.side_to_move());
+    }
     labHorizon = {};
     labHorizon.active = canForecast && int(options["LabHorizon"]) && int(options["LabDeadline"])
                      && !labConditional.active && rootPos.game_ply() < 155
@@ -451,6 +478,28 @@ void Search::Worker::start_searching() {
                   << " used=" << c.used << " fallback=" << c.fallback << " full=" << c.full
                   << " next=" << h.tested << " entered=" << h.visits << " returned=" << h.used
                   << " resumed=" << h.fallback << " pv=" << h.full << detail << sync_endl;
+    }
+    if (int(options["LabRunway"]))
+    {
+        const auto& r = bestThread->labRunway;
+        std::string detail;
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto& s = r.first[i];
+            const std::string suffix = std::to_string(i) + "=";
+            detail += " ply" + suffix + std::to_string(s.ply)
+                    + " red" + suffix + std::to_string(s.red)
+                    + " black" + suffix + std::to_string(s.black)
+                    + " turn" + suffix + std::to_string(s.turn)
+                    + " ours" + suffix + std::to_string(s.ours)
+                    + " theirs" + suffix + std::to_string(s.theirs)
+                    + " before" + suffix + std::to_string(s.before)
+                    + " after" + suffix + std::to_string(s.after);
+        }
+        sync_cout << "info string lab-runway active=" << int(r.active)
+                  << " home=" << r.home << " away=" << r.away << " seen=" << r.seen
+                  << " tested=" << r.tested << " gain=" << r.gain << " charge=" << r.charge
+                  << " late=" << r.late << detail << sync_endl;
     }
     if (int(options["LabDeadline"]))
     {
@@ -2811,6 +2860,34 @@ Value Search::Worker::evaluate(const Position& pos) {
     // Only static leaf values, and never when a null move has invalidated
     // the clock. Reaching a mate or repetition still uses the exact rule score.
     auto finish = [&](Value v) {
+        if (labRunway.active)
+        {
+            const int margin = pos.lab_runway();
+            if (margin == -9)
+                return v;
+            auto& r = labRunway;
+            ++r.seen;
+            const int scale = std::clamp(480 - std::abs(v), 0, 320);
+            if (!margin || !scale)
+                return v;
+            const bool late = margin < 0;
+            const int ours = late ? 0 : invasion_space(pos, root);
+            const int theirs = late ? 0 : invasion_space(pos, ~root);
+            const int raw = late ? 24 * margin : (4 * ours - 2 * theirs) * margin / 64;
+            const int amount = raw * scale / 320;
+            if (!amount)
+                return v;
+            const int adjusted = v + sign * amount;
+            if (late ? !r.late : r.tested == r.late)
+                r.first[late] = {pos.game_ply(), pos.lab_natural_count(WHITE),
+                                 pos.lab_natural_count(BLACK), int(sign < 0),
+                                 ours, theirs, v + 1024, adjusted + 1024};
+            ++r.tested;
+            r.late += late;
+            r.gain += std::max(0, amount);
+            r.charge += std::max(0, -amount);
+            return adjusted;
+        }
         if (!pos.lab_shortfall())
             return v;
         auto& d = labDeadline;
