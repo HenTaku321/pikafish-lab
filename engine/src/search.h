@@ -408,6 +408,12 @@ class Worker {
         std::array<Sample, 2> first{};
     } labScarce{};
     struct {
+        bool active = false, inside = false;
+        u64 tested = 0, raised = 0, odd = 0, captures = 0, nodes = 0;
+        u64 before = 0, after = 0, restored = 0, replaced = 0;
+        std::array<u64, 12> lanes{};
+    } labEncore{};
+    struct {
         bool active = false;
         int home = 0, away = 0;
         u64 seen = 0, tested = 0, gain = 0, charge = 0, late = 0;

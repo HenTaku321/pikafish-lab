@@ -316,6 +316,13 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labEncore = {};
+    labEncore.active = canForecast && int(options["LabEncore"]) && !labConditional.active
+                    && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                    && !int(options["LabRunway"]) && !int(options["LabRelay"])
+                    && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+                    && !int(options["LabCapital"]) && !int(options["LabSettlement"])
+                    && !int(options["LabScarce"]);
     labScarce = {};
     labScarce.active = canForecast && int(options["LabScarce"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -594,6 +601,18 @@ void Search::Worker::start_searching() {
         sync_cout << "info string lab-canopy active=" << int(c.active) << " tested=" << c.tested
                   << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
+                  << detail << sync_endl;
+    }
+    if (int(options["LabEncore"]))
+    {
+        const auto& e = bestThread->labEncore;
+        std::string detail;
+        for (usize i = 0; i < e.lanes.size(); ++i)
+            detail += " lane" + std::to_string(i) + "=" + std::to_string(e.lanes[i]);
+        sync_cout << "info string lab-encore active=" << int(e.active) << " inside=" << int(e.inside)
+                  << " tested=" << e.tested << " raised=" << e.raised << " odd=" << e.odd
+                  << " captures=" << e.captures << " nodes=" << e.nodes << " before=" << e.before
+                  << " after=" << e.after << " restored=" << e.restored << " replaced=" << e.replaced
                   << detail << sync_endl;
     }
     if (int(options["LabScarce"]))
@@ -2034,6 +2053,19 @@ moves_loop:  // When in check, search starts here
     bool replyPair = false;
     Move challenger = Move::none();
 
+    // An upper bound from a reduced fail-low can hide a refutation. Defer
+    // the challenge until every other sibling has had its normal chance.
+    struct Nominee {
+        Move move = Move::none();
+        Value score = -VALUE_INFINITE;
+        Depth scout = 0, full = 0;
+        int rank = 0, stat = 0;
+        bool replaced = false;
+    } nominee;
+    const bool nominate = !PvNode && labEncore.active && !labEncore.inside && !excludedMove
+                       && rootDepth >= 12 && rootDepth <= 17 && pvIdx < 2
+                       && ss->ply >= 1 && ss->ply <= 10 && !is_decisive(alpha) && !is_decisive(beta);
+
     // Step 14. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = rootNode && displaced ? std::exchange(displaced, Move::none()) : mp.next_move())
@@ -2488,6 +2520,12 @@ moves_loop:  // When in check, search starts here
             if (adjusted && value > alpha)
                 ++labFrontier.raised;
 
+            if (nominate && value <= alpha && !is_decisive(value)
+                && newDepth >= 3 && newDepth <= 11 && newDepth - d >= 2
+                && (value > nominee.score
+                    || (value == nominee.score && newDepth - d > nominee.full - nominee.scout)))
+                nominee = {move, value, d, newDepth, moveCount, ss->statScore, bool(nominee.move)};
+
             bool nearRootFailLow = false;
             if (finalRootCall && d < newDepth)
             {
@@ -2714,6 +2752,57 @@ moves_loop:  // When in check, search starts here
                 quietsSearched.push_back(move);
         }
     }
+
+    if constexpr (!PvNode)
+        if (nominee.move && bestValue <= alpha && !bestMove && !threads.stop)
+        {
+            auto& e = labEncore;
+            assert(nominate && beta == alpha + 1 && !e.inside);
+            auto& used = e.lanes[2 * (rootDepth - 12) + pvIdx];
+            // Descendants can exhaust this lane during the ordinary loop.
+            // The re-search itself cannot spend any nested allowances.
+            if (used < 128)
+            {
+                ++used;
+                ++e.tested;
+                e.odd += ss->ply & 1;
+                e.captures += pos.capture(nominee.move);
+                e.before += nominee.scout;
+                e.after += nominee.full;
+                e.restored += nominee.full - nominee.scout;
+                e.replaced += nominee.replaced;
+                const u64 before = nodes;
+                const Stack saved = *ss;
+                ss->moveCount = nominee.rank;
+                ss->statScore = nominee.stat;
+                ss->reduction = 0;
+                (ss + 1)->priorNMPFailHigh = 0;
+                e.inside = true;
+                do_move(pos, nominee.move, st, ss);
+                value = -search<NonPV>(pos, ss + 1, -beta, -alpha, nominee.full, !cutNode);
+                undo_move(pos, nominee.move);
+                e.inside = false;
+                e.nodes += u64(nodes) - before;
+                *ss = saved;
+                if (threads.stop)
+                    return VALUE_ZERO;
+
+                bestValue = std::max(bestValue, value);
+                if (value >= beta)
+                {
+                    ++e.raised;
+                    ++ss->cutoffCnt;
+                    bestMove = nominee.move;
+                    // This move won the node. Don't penalize it as a loser.
+                    auto& list = pos.capture(bestMove) ? capturesSearched : quietsSearched;
+                    SearchedList kept{};
+                    for (Move m : list)
+                        if (m != bestMove)
+                            kept.push_back(m);
+                    list = kept;
+                }
+            }
+        }
 
     // Step 23. Check for mate and stalemate, otherwise update bestmove/countermove stats
 
