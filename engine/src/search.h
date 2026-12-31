@@ -413,6 +413,26 @@ class Worker {
         u64 before = 0, after = 0, restored = 0, replaced = 0;
         std::array<u64, 12> lanes{};
     } labEncore{};
+    struct Lagged {
+        struct Fit {
+            Key key = 0;
+            int n = 0, up = 0, sum = 0, change = 0;
+        };
+        struct Bucket {
+            Fit read{}, write{};
+            std::array<Key, 16> positions{};
+        };
+        using Bank = std::array<Bucket, 2048>;
+        std::unique_ptr<Bank> bank;
+        u64 lower = 0, upper = 0, exact = 0, published = 0, tested = 0;
+        u64 positive = 0, rise = 0, fall = 0, qhits = 0, odd = 0, before = 0, after = 0;
+        int firstDepth = 0, firstN = 0, firstUp = 0, firstSum = 0, firstFrom = 0, firstTo = 0;
+
+        static Key shape(const Position&, Move);
+        void publish();
+        void learn(const Position&, const Stack*, Value, Value, Bound);
+        Value apply(const Position&, const Stack*, Value, Depth, bool);
+    } labLagged{};
     struct {
         bool active = false;
         int home = 0, away = 0;

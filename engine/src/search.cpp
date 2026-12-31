@@ -316,6 +316,14 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labLagged = Lagged{};
+    if (canForecast && int(options["LabLagged"]) && !labConditional.active
+        && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+        && !int(options["LabRunway"]) && !int(options["LabRelay"])
+        && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+        && !int(options["LabCapital"]) && !int(options["LabSettlement"])
+        && !int(options["LabScarce"]) && !int(options["LabEncore"]))
+        labLagged.bank = std::make_unique<Lagged::Bank>();
     labEncore = {};
     labEncore.active = canForecast && int(options["LabEncore"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -603,6 +611,18 @@ void Search::Worker::start_searching() {
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
                   << detail << sync_endl;
     }
+    if (int(options["LabLagged"]))
+    {
+        const auto& l = bestThread->labLagged;
+        sync_cout << "info string lab-lagged active=" << int(bool(l.bank))
+                  << " lower=" << l.lower << " upper=" << l.upper << " exact=" << l.exact
+                  << " published=" << l.published << " tested=" << l.tested
+                  << " positive=" << l.positive << " rise=" << l.rise << " fall=" << l.fall
+                  << " qhits=" << l.qhits << " odd=" << l.odd << " before=" << l.before
+                  << " after=" << l.after << " depth=" << l.firstDepth << " n=" << l.firstN
+                  << " up=" << l.firstUp << " sum=" << l.firstSum << " start=" << l.firstFrom
+                  << " end=" << l.firstTo << sync_endl;
+    }
     if (int(options["LabEncore"]))
     {
         const auto& e = bestThread->labEncore;
@@ -868,6 +888,8 @@ bool Search::Worker::iterative_deepening(bool neutral, Depth neutralDepth) {
            && !(neutral && rootDepth >= neutralDepth))
     {
         rootDepth++;
+        if (labLagged.bank && rootDepth >= 9 && rootDepth <= 17)
+            labLagged.publish();
         if (!neutral && labRelay.active && rootDepth == 17 && !rootMoves[0].is_inexact()
             && !is_decisive(rootMoves[0].score)
             && std::abs(UCIEngine::to_cp(rootMoves[0].score, rootPos)) <= 120)
@@ -1577,6 +1599,101 @@ void Search::Worker::clear() {
 }
 
 
+// Hash both armies jointly. Contact is a property of the last real move
+// and the current occupancy, including cannon screens and horse legs.
+Key Search::Worker::Lagged::shape(const Position& pos, Move last) {
+    const Color us = pos.side_to_move();
+    const Square sq = last.to_sq();
+    const PieceType pt = type_of(pos.piece_on(sq));
+    const bool contact = (pt == ROOK || pt == KNIGHT || pt == CANNON)
+                      && (Attacks::attacks_bb(pt, sq, pos.pieces()) & pos.pieces(us, ROOK, KNIGHT, CANNON));
+    Key tag = 2 * int(us) + int(contact);
+    for (Color c : {WHITE, BLACK})
+    {
+        tag = 128 * tag + int(pos.king_square(c));
+        tag = 3 * tag + pos.count<ROOK>(c);
+        tag = 3 * tag + pos.count<KNIGHT>(c);
+        tag = 3 * tag + pos.count<CANNON>(c);
+        tag = 3 * tag + pos.count<ADVISOR>(c);
+        tag = 3 * tag + pos.count<BISHOP>(c);
+    }
+    return pos.pawn_key() ^ make_key(tag);
+}
+
+// Swap only at the iteration boundary, never between PVs or retries.
+// Stale entries are discarded even when there is no new observation.
+void Search::Worker::Lagged::publish() {
+    for (auto& b : *bank)
+    {
+        auto& f = b.read;
+        f = b.write;
+        b.write = {};
+        if (f.n >= 3 && (f.sum > 0 ? f.up : f.n - f.up) * 4 >= 3 * f.n)
+        {
+            f.change = std::clamp(f.sum / (2 * f.n + 4), -40, 40);
+            published += f.change != 0;
+        }
+    }
+}
+
+void Search::Worker::Lagged::learn(const Position& pos, const Stack* ss, Value base,
+                                  Value result, Bound bound) {
+    const Move last = (ss - 1)->currentMove;
+    if (!last.is_ok() || pos.captured_piece() || std::abs(base) > 432 || result == base
+        || (bound == BOUND_LOWER && result < base) || (bound == BOUND_UPPER && result > base))
+        return;
+
+    const Key key = shape(pos, last);
+    auto& b = (*bank)[key >> 53];
+    auto& f = b.write;
+    if ((f.n && f.key != key) || f.n >= int(b.positions.size()))
+        return;
+    const Key board = pos.pawn_key() ^ pos.non_pawn_key(WHITE) ^ pos.non_pawn_key(BLACK);
+    for (int i = 0; i < f.n; ++i)
+        if (b.positions[i] == board)
+            return;
+    f.key = key;
+    b.positions[f.n++] = board;
+    f.up += result > base;
+    f.sum += std::clamp(result - base, -128, 128);
+    lower += bound == BOUND_LOWER;
+    upper += bound == BOUND_UPPER;
+    exact += bound == BOUND_EXACT;
+}
+
+Value Search::Worker::Lagged::apply(const Position& pos, const Stack* ss, Value base,
+                                    Depth iteration, bool qs) {
+    const Move last = (ss - 1)->currentMove;
+    if (iteration < 9 || iteration > 17 || !ss->ply || !last.is_ok()
+        || pos.captured_piece() || std::abs(base) > 432)
+        return base;
+    const Key key = shape(pos, last);
+    const auto& f = (*bank)[key >> 53].read;
+    if (f.key != key || !f.change)
+        return base;
+
+    const Value adjusted = base + f.change;
+    // Use nonnegative wire values throughout, including the signed first sample.
+    if (!tested)
+    {
+        firstDepth = iteration;
+        firstN = f.n;
+        firstUp = f.up;
+        firstSum = 2048 + f.sum;
+        firstFrom = 512 + base;
+        firstTo = 512 + adjusted;
+    }
+    ++tested;
+    positive += f.change > 0;
+    rise += std::max(0, f.change);
+    fall += std::max(0, -f.change);
+    qhits += qs;
+    odd += ss->ply & 1;
+    before += 512 + base;
+    after += 512 + adjusted;
+    return adjusted;
+}
+
 Key Search::Worker::plan_key(const Position& pos, int ply) const {
     if (labScarce.marked)
         return pos.search_key() ^ LAB_SCARCE_KEY;
@@ -1728,6 +1845,10 @@ Value Search::Worker::search(
 
     // Step 5. Static evaluation of the position
     Value unadjustedStaticEval = VALUE_NONE;
+    auto calibrated = [&]() {
+        Value base = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        return labLagged.bank ? labLagged.apply(pos, ss, base, rootDepth, false) : base;
+    };
 
     // Skip early pruning when in check
     if (ss->inCheck)
@@ -1741,7 +1862,7 @@ Value Search::Worker::search(
         if (!is_valid(unadjustedStaticEval))
             unadjustedStaticEval = evaluate(pos);
 
-        ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        ss->staticEval = eval = calibrated();
 
         // ttValue can be used as a better position evaluation
         if (is_valid(ttData.value)
@@ -1751,7 +1872,7 @@ Value Search::Worker::search(
     else
     {
         unadjustedStaticEval = evaluate(pos);
-        ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        ss->staticEval = eval = calibrated();
 
         // Static evaluation is saved as it was before adjustment by correction history
         ttWriter.write(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
@@ -2881,6 +3002,16 @@ moves_loop:  // When in check, search starts here
                        moveCount != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), bestMove,
                        unadjustedStaticEval, tt.generation());
 
+    if (!rootNode && labLagged.bank && rootDepth >= 8 && rootDepth <= 16 && depth >= 4
+        && moveCount && !excludedMove && !ss->inCheck && !is_decisive(bestValue)
+        && !(bestMove && (pos.capture(bestMove) || pos.gives_check(bestMove))))
+    {
+        const Bound bound = bestValue >= beta ? BOUND_LOWER
+                          : PvNode && bestMove ? BOUND_EXACT : BOUND_UPPER;
+        labLagged.learn(pos, ss, to_corrected_static_eval(unadjustedStaticEval, correctionValue),
+                        bestValue, bound);
+    }
+
     // Adjust correction history if the best move is not a capture and
     // the error direction matches whether we are above/below bounds.
     if (!ss->inCheck && !(bestMove && pos.capture(bestMove))
@@ -3039,6 +3170,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
     else
     {
         const auto correctionValue = correction_value(*this, pos, ss);
+        auto calibrated = [&]() {
+            Value base = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+            return labLagged.bank ? labLagged.apply(pos, ss, base, rootDepth, true) : base;
+        };
 
         if (ss->ttHit)
         {
@@ -3048,8 +3183,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
             if (!is_valid(unadjustedStaticEval))
                 unadjustedStaticEval = evaluate(pos);
 
-            ss->staticEval = bestValue =
-              to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+            ss->staticEval = bestValue = calibrated();
 
             // ttValue can be used as a better position evaluation
             if (is_valid(ttData.value) && !is_decisive(ttData.value)
@@ -3059,8 +3193,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
         else
         {
             unadjustedStaticEval = evaluate(pos);
-            ss->staticEval       = bestValue =
-              to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+            ss->staticEval       = bestValue = calibrated();
         }
 
         // Stand pat. Return immediately if static value is at least beta
