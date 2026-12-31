@@ -352,6 +352,11 @@ class Worker {
 
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
+    // Path depth accounting for non-PV subtrees, reset on every go.
+    struct {
+        bool active = false;
+        u64 tested = 0, units = 0, odd = 0, raised = 0, before = 0, after = 0;
+    } labFrontier{};
     // Two exact root lines at each of D13..D16. Match by move, not PV rank.
     struct {
         struct Forecast {

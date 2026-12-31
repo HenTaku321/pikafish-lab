@@ -256,6 +256,11 @@ void Search::Worker::start_searching() {
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labReturn.start(rootPos, std::string(options["LabReturn"]));
+    labFrontier = {};
+    labFrontier.active = int(options["LabFrontier"]) && limits.depth == 17
+                      && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+                      && int(options["LabFullRootDepth"]) && !labFocus && !labReturn.active
+                      && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
     labReply = {};
     labReply.active = int(options["LabReply"]) && limits.depth == 17
                    && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -383,6 +388,13 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabFrontier"]))
+    {
+        const auto& f = bestThread->labFrontier;
+        sync_cout << "info string lab-frontier active=" << int(f.active) << " tested=" << f.tested
+                  << " units=" << f.units << " odd=" << f.odd << " raised=" << f.raised
+                  << " before=" << f.before << " after=" << f.after << sync_endl;
+    }
     if (int(options["LabReply"]))
     {
         const auto& r = bestThread->labReply;
@@ -1723,9 +1735,36 @@ moves_loop:  // When in check, search starts here
                     ++labProgress;
                 }
             }
+            // Repeated reductions can spend most of a path's horizon on the
+            // first few moves. Account for total depth already missing at
+            // this node, not just the last edge. No extension beyond normal
+            // depth, no root/PV move or window change, no extra search.
+            bool adjusted = false;
+            if constexpr (!PvNode)
+            {
+                if (labFrontier.active && rootDepth >= 12 && ss->ply >= 2 && !excludedMove
+                    && !ss->inCheck && depth >= 4 && moveCount <= 6 && std::abs(alpha) <= 240
+                    && newDepth - d >= 2)
+                {
+                    const int deficit = int(rootDepth) - ss->ply - depth;
+                    if (deficit >= 3)
+                    {
+                        const int restore = std::min({2, deficit - 2, int(newDepth - d - 1)});
+                        ++labFrontier.tested;
+                        labFrontier.odd += ss->ply & 1;
+                        labFrontier.before += newDepth - d;
+                        labFrontier.units += restore;
+                        d += restore;
+                        labFrontier.after += newDepth - d;
+                        adjusted = true;
+                    }
+                }
+            }
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
             ss->reduction = 0;
+            if (adjusted && value > alpha)
+                ++labFrontier.raised;
 
             bool nearRootFailLow = false;
             if (finalRootCall && d < newDepth)
