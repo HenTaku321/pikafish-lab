@@ -383,6 +383,16 @@ class Worker {
     } labDeadline{};
     struct {
         bool active = false;
+        int pawns = 0, rooks = 0, majors = 0;
+        u64 seen = 0, tested = 0, kept = 0, empty = 0, late = 0, gain = 0, cost = 0;
+        struct Sample {
+            int ply = 0, red = 0, black = 0, turn = 0, p = 0, w = 0, b = 0;
+            int initial = 0, before = 0, after = 0;
+        };
+        std::array<Sample, 3> first{};
+    } labCapital{};
+    struct {
+        bool active = false;
         int home = 0, away = 0;
         u64 seen = 0, tested = 0, gain = 0, charge = 0, late = 0;
         struct Sample {

@@ -315,7 +315,21 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
-    rootPos.use_lab_runway(labRunway.active);
+    labCapital = {};
+    labCapital.active = canForecast && int(options["LabCapital"]) && !labConditional.active
+                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                     && !int(options["LabRunway"]) && !int(options["LabRelay"])
+                     && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+                     && rootPos.game_ply() < 272;
+    if (labCapital.active)
+    {
+        labCapital.pawns = rootPos.count<PAWN>(rootPos.side_to_move());
+        labCapital.rooks = rootPos.count<ROOK>();
+        labCapital.majors = Lab::major_count(rootPos);
+    }
+    // Both models need the same clock domain for regular and quiescence TT entries.
+    // They are mutually exclusive and changing either option clears the table.
+    rootPos.use_lab_runway(labRunway.active || labCapital.active);
     if (labRunway.active)
     {
         labRunway.home = invasion_space(rootPos, rootPos.side_to_move());
@@ -566,6 +580,31 @@ void Search::Worker::start_searching() {
         sync_cout << "info string lab-canopy active=" << int(c.active) << " tested=" << c.tested
                   << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
+                  << detail << sync_endl;
+    }
+    if (int(options["LabCapital"]))
+    {
+        const auto& r = bestThread->labCapital;
+        std::string detail;
+        for (usize i = 0; i < r.first.size(); ++i)
+        {
+            const auto& s = r.first[i];
+            const auto suffix = std::to_string(i) + "=";
+            detail += " ply" + suffix + std::to_string(s.ply)
+                    + " red" + suffix + std::to_string(s.red)
+                    + " black" + suffix + std::to_string(s.black)
+                    + " turn" + suffix + std::to_string(s.turn)
+                    + " p" + suffix + std::to_string(s.p)
+                    + " w" + suffix + std::to_string(s.w)
+                    + " b" + suffix + std::to_string(s.b)
+                    + " initial" + suffix + std::to_string(s.initial)
+                    + " before" + suffix + std::to_string(s.before)
+                    + " after" + suffix + std::to_string(s.after);
+        }
+        sync_cout << "info string lab-capital active=" << int(r.active) << " pawns=" << r.pawns
+                  << " rooks=" << r.rooks << " majors=" << r.majors << " seen=" << r.seen
+                  << " tested=" << r.tested << " kept=" << r.kept << " empty=" << r.empty
+                  << " late=" << r.late << " gain=" << r.gain << " cost=" << r.cost
                   << detail << sync_endl;
     }
     if (int(options["LabRunway"]))
@@ -3132,6 +3171,37 @@ Value Search::Worker::evaluate(const Position& pos) {
     // Only static leaf values, and never when a null move has invalidated
     // the clock. Reaching a mate or repetition still uses the exact rule score.
     auto finish = [&](Value v) {
+        if (labCapital.active)
+        {
+            const int margin = pos.lab_runway();
+            if (margin == -9)
+                return v;  // No valid clock after a null move
+            auto& r = labCapital;
+            ++r.seen;
+            const int scale = std::clamp(576 - std::abs(value), 0, 384);
+            if (!scale)
+                return v;
+            const int p = pos.count<PAWN>(root);
+            const int stock = std::min(p, 2) * std::min(pos.count<ROOK>(), 2)
+                            * std::max(0, Lab::major_count(pos) - 4);
+            const int raw = margin < 0 ? -192 : 3 * stock * margin / 64;
+            // Replace the original bonus, do not pay twice for retaining material.
+            const Value adjusted = value + sign * (raw * scale / 384);
+            if (adjusted == v)
+                return v;
+            const int change = sign * (adjusted - v);
+            const int i = margin < 0 ? 2 : raw == 0 ? 1 : 0;
+            auto& count = i == 2 ? r.late : i == 1 ? r.empty : r.kept;
+            if (!count++)
+                r.first[i] = {pos.game_ply(), pos.lab_natural_count(WHITE),
+                              pos.lab_natural_count(BLACK), int(sign < 0), p,
+                              pos.major_material(WHITE), pos.major_material(BLACK),
+                              value + 1024, v + 1024, adjusted + 1024};
+            ++r.tested;
+            r.gain += std::max(0, change);
+            r.cost += std::max(0, -change);
+            return adjusted;
+        }
         if (labRunway.active)
         {
             const int margin = pos.lab_runway();
