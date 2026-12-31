@@ -7,9 +7,9 @@ permissions:
   contents: read
 jobs:
   engine:
-    if: github.event.repository.visibility == 'public' && github.run_attempt == '1' && github.ref == 'refs/heads/lab-value-v1'
+    if: github.event.repository.visibility == 'public' && github.run_attempt == '1' && github.ref == 'refs/heads/lab-value-regression-v1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 8
     env:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
@@ -43,6 +43,9 @@ jobs:
           python3 -B -m unittest discover -s tests -v
           python3 -B -m lab.smoke dist/pikafish-lab engine/src/pikafish.nnue --require-open-contact
           python3 -B -m lab.value_head dist/pikafish-lab engine/src/pikafish.nnue
+      - name: Quantized trainer and native evaluation (eight synthetic positions)
+        timeout-minutes: 2
+        run: python3 -B -m lab.value_regression dist/pikafish-lab engine/src/pikafish.nnue
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pikafish-lab-linux-avx2-${{ github.sha }}
