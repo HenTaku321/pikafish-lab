@@ -51,10 +51,11 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
                      const Position&                pos,
                      Eval::NNUE::AccumulatorStack&  accumulators,
                      Eval::NNUE::AccumulatorCaches& caches,
-                     int                            optimism) {
+                     int                            optimism,
+                     Eval::NNUE::ValueSample*       sample) {
 
     assert(!pos.checkers());
-    Value nnue = network.evaluate(pos, accumulators, caches);
+    Value nnue = network.evaluate(pos, accumulators, caches, sample);
     return scale_evaluation(nnue, optimism, pos);
 }
 

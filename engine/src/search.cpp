@@ -256,6 +256,12 @@ void Search::Worker::start_searching() {
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labReturn.start(rootPos, std::string(options["LabReturn"]));
+    labRegret.parse(std::string(options["LabRegret"]));
+    labRegret.active = labRegret.enabled && limits.depth == 17 && int(options["MultiPV"]) == 2
+                    && rootMoves.size() >= 2 && int(options["LabFullRootDepth"])
+                    && rootPos.uses_lab_tension() && rootPos.uses_lab_natural_clock()
+                    && !labFocus && !labReturn.active && !int(options["LabFrontier"])
+                    && !int(options["LabReply"]) && !int(options["LabOpenContact"]);
     labFrontier = {};
     labFrontier.active = int(options["LabFrontier"]) && limits.depth == 17
                       && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
@@ -388,6 +394,13 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (bestThread->labRegret.enabled)
+    {
+        const auto& h = bestThread->labRegret;
+        sync_cout << "info string lab-regret active=" << int(h.active) << " seen=" << h.seen
+                  << " tested=" << h.tested << " units=" << h.units << " v=" << h.firstValue
+                  << " dot=" << h.firstDot << " cost=" << h.firstCost << " x=" << h.sample << sync_endl;
+    }
     if (int(options["LabFrontier"]))
     {
         const auto& f = bestThread->labFrontier;
@@ -2402,8 +2415,11 @@ int escorted_pawn(const Position& pos, Color us) {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
+    const bool sample = labRegret.active && pos.side_to_move() != pos.lab_tension_side()
+                     && Eval::NNUE::PSQFeatureSet::make_layer_stack_bucket(pos) == 23;
+    Eval::NNUE::ValueSample features;
     const Value value = Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable,
-                                       optimism[pos.side_to_move()]);
+                                       optimism[pos.side_to_move()], sample ? &features : nullptr);
     if (!pos.uses_lab_tension())
         return value;
 
@@ -2415,6 +2431,10 @@ Value Search::Worker::evaluate(const Position& pos) {
     const int sign = pos.side_to_move() == root ? 1 : -1;
     const Value balance = Fade - std::abs(value);
     Value extra = labReturn.active ? labReturn.offset(pos, root, value) : 0;
+    // An estimated opportunity for the root side, paid only by the responder.
+    // The final sign below converts this to the side-to-move perspective.
+    if (sample)
+        extra += labRegret.cost(features, value);
     // Only static evaluations. No root score edits, extra go commands,
     // reductions, extensions, or changes to terminal/repetition handling.
     if ((labFocus & 8) && balance > 0 && Lab::major_count(pos) > 4)

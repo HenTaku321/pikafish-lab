@@ -33,6 +33,7 @@
 
 #include "history.h"
 #include "lab_return.h"
+#include "lab_regret.h"
 #include "misc.h"
 #include "nnue/nnue_accumulator.h"
 #include "numa.h"
@@ -352,6 +353,7 @@ class Worker {
 
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
+    Lab::RegretHead labRegret;
     // Path depth accounting for non-PV subtrees, reset on every go.
     struct {
         bool active = false;

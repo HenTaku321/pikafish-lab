@@ -118,6 +118,13 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabRegret", Option("off", [this](const Option& o) -> std::optional<std::string> {
+        search_clear();
+        Lab::RegretHead head;
+        if (!head.parse(std::string(o)))
+            return "ERROR invalid LabRegret coefficient vector";
+        return std::nullopt;
+    }));
     options.add("LabFrontier", Option(false, [this](const Option&) -> std::optional<std::string> {
         search_clear();
         return std::nullopt;
@@ -192,7 +199,8 @@ void Engine::go(Search::LimitsType& limits) {
         search_clear();
     labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0
                     || int(options["LabOpenContact"]) || int(options["LabReply"])
-                    || int(options["LabFrontier"]) || std::string(options["LabReturn"]) != "off";
+                    || int(options["LabFrontier"]) || std::string(options["LabReturn"]) != "off"
+                    || std::string(options["LabRegret"]) != "off";
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }

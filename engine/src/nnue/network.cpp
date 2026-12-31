@@ -111,7 +111,8 @@ bool Network::save(const EvalFile& evalFile, const std::optional<fs::path>& file
 
 Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,
-                        AccumulatorCaches& cache) const {
+                        AccumulatorCaches& cache,
+                        ValueSample*       sample) const {
 
     constexpr u64 alignment = CacheLineSize;
 
@@ -123,7 +124,8 @@ Value Network::evaluate(const Position&    pos,
 
     const int bucket = PSQFeatureSet::make_layer_stack_bucket(pos);
     featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
-    const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);
+    const auto positional = sample ? network[bucket].propagate<true>(transformedFeatures, nnzInfo, sample)
+                                   : network[bucket].propagate(transformedFeatures, nnzInfo);
     return static_cast<Value>(positional / OutputScale);
 }
 

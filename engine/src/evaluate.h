@@ -39,6 +39,7 @@ namespace NNUE {
 class Network;
 struct AccumulatorCaches;
 class AccumulatorStack;
+struct ValueSample;
 }
 
 std::string trace(Position& pos, const Eval::NNUE::Network& network, bool valueOnly = false);
@@ -47,7 +48,8 @@ Value evaluate(const NNUE::Network&           network,
                const Position&                pos,
                Eval::NNUE::AccumulatorStack&  accumulators,
                Eval::NNUE::AccumulatorCaches& caches,
-               int                            optimism);
+               int                            optimism,
+               Eval::NNUE::ValueSample*       sample = nullptr);
 }  // namespace Eval
 
 }  // namespace Stockfish
