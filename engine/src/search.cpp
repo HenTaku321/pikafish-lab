@@ -256,6 +256,12 @@ void Search::Worker::start_searching() {
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
     labReturn.start(rootPos, std::string(options["LabReturn"]));
+    labReply = {};
+    labReply.active = int(options["LabReply"]) && limits.depth == 17
+                   && int(options["MultiPV"]) == 2 && rootMoves.size() >= 2
+                   && int(options["LabFullRootDepth"]) && rootPos.uses_lab_natural_clock()
+                   && rootPos.uses_lab_tension() && !labFocus && !labReturn.active
+                   && !rootPos.checkers() && rootPos.game_ply() < 172 && Lab::major_count(rootPos) > 4;
     labRestored = 0;
     labRing = labEscort = 0;
     labRival = {};
@@ -377,6 +383,13 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (int(options["LabReply"]))
+    {
+        const auto& r = bestThread->labReply;
+        sync_cout << "info string lab-reply active=" << int(r.active) << " saved=" << r.saved
+                  << " tested=" << r.tested << " alternate=" << r.alternate
+                  << " raised=" << r.raised << " nodes=" << r.nodes << sync_endl;
+    }
     if (bestThread->labReturn.active)
     {
         const auto& head = bestThread->labReturn;
@@ -737,6 +750,19 @@ bool Search::Worker::iterative_deepening() {
             if (threads.stop)
                 break;
         }
+
+        // Only use the two finished lines, never transient bounds or a stale PV.
+        if (labReply.active && !threads.stop && pvIdx == 2 && rootDepth >= 13 && rootDepth <= 16)
+            for (usize i = 0; i < 2; ++i)
+            {
+                const RootMove& rm = rootMoves[i];
+                if (!rm.is_inexact() && is_valid(rm.score) && !is_decisive(rm.score)
+                    && rm.pv.size() >= 2 && std::abs(UCIEngine::to_cp(rm.score, rootPos)) <= 40)
+                {
+                    labReply.prior[2 * (rootDepth - 13) + i] = {rm.pv[0], rm.pv[1]};
+                    ++labReply.saved;
+                }
+            }
 
         // This measures the depth passed to the root, not seldepth or the
         // depth of every subtree. Report it only after completing all PVs.
@@ -1335,6 +1361,8 @@ moves_loop:  // When in check, search starts here
     // an already second candidate, a filtered move, or a window retry.
     Move displaced = Move::none();
     bool inserted = false;
+    bool replyPair = false;
+    Move challenger = Move::none();
 
     // Step 14. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -1536,7 +1564,35 @@ moves_loop:  // When in check, search starts here
                 extension = -3;
         }
 
-        u64 nodeCount = rootNode ? u64(nodes) : 0;
+        // Once per final PV (including all retries), allow a competing defense
+        // a normal PV window instead of a reduced scout. Only a D16 finalist
+        // qualifies. Prefer its newest different predicted reply; if all agree,
+        // challenge with the first quiet alternative that survives pruning.
+        bool verifyReply = false;
+        if constexpr (nodeType == PV)
+            if (labReply.active && ss->ply == 1 && rootDepth == 17 && !excludedMove
+                && depth >= 8 && pvIdx < 2 && !labReply.used[pvIdx])
+            {
+                if (moveCount == 1)
+                {
+                    const auto& prior = labReply.prior;
+                    const Move origin = (ss - 1)->currentMove;
+                    replyPair = prior[6].root == origin || prior[7].root == origin;
+                    for (int j = 7; replyPair && j >= 0; --j)
+                        if (prior[j].root == origin && prior[j].reply != move)
+                        {
+                            challenger = prior[j].reply;
+                            break;
+                        }
+                }
+                else if (replyPair && (challenger ? move == challenger : !capture && !givesCheck))
+                {
+                    verifyReply = labReply.used[pvIdx] = true;
+                    ++labReply.tested;
+                    labReply.alternate += challenger != Move::none();
+                }
+            }
+        u64 nodeCount = rootNode || verifyReply ? u64(nodes) : 0;
 
         // SEE is defined on the parent. Do not extend an already full-depth move.
         const bool spareLatePly = labEndgame && PvNode && ss->ply < 6 && !ss->inCheck
@@ -1625,7 +1681,7 @@ moves_loop:  // When in check, search starts here
         }
 
         // Apply the computed LMR
-        if (depth >= 2 && moveCount > 1)
+        if (!verifyReply && depth >= 2 && moveCount > 1)
         {
             // In general we want to cap the LMR depth search at newDepth, but when
             // reduction is negative, we allow this move a limited search extension
@@ -1728,7 +1784,7 @@ moves_loop:  // When in check, search starts here
         }
 
         // Step 19. Full-depth search when LMR is skipped
-        else if (!PvNode || moveCount > 1)
+        else if (!verifyReply && (!PvNode || moveCount > 1))
         {
             // Increase reduction if ttMove is not present
             if (!ttData.move)
@@ -1742,7 +1798,7 @@ moves_loop:  // When in check, search starts here
         // Step 20. For PV nodes only, do a full PV search on the first move
         // or after a fail high, otherwise let the parent node fail low with
         // value <= alpha and try another move.
-        if (PvNode && (moveCount == 1 || value > alpha))
+        if (PvNode && (moveCount == 1 || verifyReply || value > alpha))
         {
             (ss + 1)->pv = &pv;
             (ss + 1)->pv->clear();
@@ -1756,6 +1812,11 @@ moves_loop:  // When in check, search starts here
                 newDepth = std::max(newDepth, 1);
 
             value = -search<PV>(pos, ss + 1, -beta, -alpha, newDepth, false);
+            if (verifyReply)
+            {
+                labReply.nodes += u64(nodes) - nodeCount;
+                labReply.raised += value > alpha;
+            }
         }
 
         // Step 21. Undo move

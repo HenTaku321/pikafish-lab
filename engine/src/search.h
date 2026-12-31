@@ -352,6 +352,17 @@ class Worker {
 
     Value optimism[COLOR_NB];
     Lab::ReturnHead labReturn;
+    // Two exact root lines at each of D13..D16. Match by move, not PV rank.
+    struct {
+        struct Forecast {
+            Move root = Move::none(), reply = Move::none();
+        };
+        std::array<Forecast, 8> prior{};
+        std::array<bool, 2> used{};
+        bool active = false;
+        int saved = 0, tested = 0, alternate = 0, raised = 0;
+        u64 nodes = 0;
+    } labReply{};
     int   labInitiative = 0;
     int   labFocus = 0;
     u64   labDefenses = 0, labProgress = 0, labOrderNodes = 0;
