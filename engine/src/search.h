@@ -32,6 +32,7 @@
 #include <cstring>
 
 #include "history.h"
+#include "lab_return.h"
 #include "misc.h"
 #include "nnue/nnue_accumulator.h"
 #include "numa.h"
@@ -350,6 +351,7 @@ class Worker {
     int                selDepth, nmpMinPly;
 
     Value optimism[COLOR_NB];
+    Lab::ReturnHead labReturn;
     int   labInitiative = 0;
     int   labFocus = 0;
     u64   labDefenses = 0, labProgress = 0, labOrderNodes = 0;

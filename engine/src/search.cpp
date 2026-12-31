@@ -255,6 +255,7 @@ void Search::Worker::start_searching() {
     rootPos.use_lab_tension(int(options["LabTension"]) != 0, labFocus);
     labQuietChecks = {int(options["LabQuietChecks"]) != 0, 0, 0};
     labEndgame = int(options["LabPractical"]) == 3 && Lab::major_count(rootPos) <= 4;
+    labReturn.start(rootPos, std::string(options["LabReturn"]));
     labRestored = 0;
     labRing = labEscort = 0;
     labRival = {};
@@ -376,6 +377,12 @@ void Search::Worker::start_searching() {
               << " focus=" << bestThread->labFocus << " defenses=" << bestThread->labDefenses
               << " order_nodes=" << bestThread->labOrderNodes << " progress=" << bestThread->labProgress
               << sync_endl;
+    if (bestThread->labReturn.active)
+    {
+        const auto& head = bestThread->labReturn;
+        sync_cout << "info string lab-return x=" << head.describe() << " anchor=" << head.origin
+                  << " hits=" << head.hits << " units=" << head.units << sync_endl;
+    }
     if (bestThread->labFocus & 24)
         sync_cout << "info string lab-opportunity ring=" << bestThread->labRing
                   << " escort=" << bestThread->labEscort << sync_endl;
@@ -2307,14 +2314,14 @@ Value Search::Worker::evaluate(const Position& pos) {
     const Color root = pos.lab_tension_side();
     const int sign = pos.side_to_move() == root ? 1 : -1;
     const Value balance = Fade - std::abs(value);
-    Value extra = 0;
+    Value extra = labReturn.active ? labReturn.offset(pos, root, value) : 0;
     // Only static evaluations. No root score edits, extra go commands,
     // reductions, extensions, or changes to terminal/repetition handling.
     if ((labFocus & 8) && balance > 0 && Lab::major_count(pos) > 4)
     {
         const int ours = palace_coordination(pos, root);
         const int theirs = palace_coordination(pos, ~root);
-        extra = (ours - theirs) * balance / Fade;
+        extra += (ours - theirs) * balance / Fade;
         labRing += extra != 0;
     }
     else if ((labFocus & 16) && Lab::major_count(pos) <= 4)
@@ -2323,7 +2330,7 @@ Value Search::Worker::evaluate(const Position& pos) {
         if (edge > 0 && edge < 600)
         {
             const int weight = std::min({edge, 120, 600 - edge});
-            extra = escorted_pawn(pos, root) * weight / 120;
+            extra += escorted_pawn(pos, root) * weight / 120;
             labEscort += extra != 0;
         }
     }

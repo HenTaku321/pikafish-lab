@@ -31,6 +31,7 @@
 
 #include "evaluate.h"
 #include "lab_policy.h"
+#include "lab_return.h"
 #include "misc.h"
 #include "nnue/network.h"
 #include "nnue/nnue_common.h"
@@ -117,6 +118,13 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
         search_clear();
         return std::nullopt;
     }));
+    options.add("LabReturn", Option("off", [this](const Option& o) -> std::optional<std::string> {
+        search_clear();
+        Lab::ReturnHead head;
+        if (!head.parse(std::string(o)))
+            return "ERROR invalid LabReturn coefficient vector";
+        return std::nullopt;
+    }));
     options.add("LabInitiative", Option(0, 0, 2));
     options.add("LabFullRootDepth", Option(0, 0, 1));
     options.add("LabRootRecheck", Option(0, 0, 1));
@@ -175,7 +183,7 @@ void Engine::go(Search::LimitsType& limits) {
     if (labRootEvalDirty)
         search_clear();
     labRootEvalDirty = (int(options["LabFocus"]) & (256 | 512 | 1024)) != 0
-                    || int(options["LabOpenContact"]);
+                    || int(options["LabOpenContact"]) || std::string(options["LabReturn"]) != "off";
     threads.start_thinking(pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }
