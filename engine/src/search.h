@@ -393,6 +393,12 @@ class Worker {
     } labCapital{};
     struct {
         bool active = false;
+        int nesting = 0;
+        u64 tested = 0, quiet = 0, escape = 0, checking = 0, other = 0, pv = 0;
+        u64 raised = 0, cut = 0, outer = 0, nodes = 0;
+    } labSettlement{};
+    struct {
+        bool active = false;
         int home = 0, away = 0;
         u64 seen = 0, tested = 0, gain = 0, charge = 0, late = 0;
         struct Sample {

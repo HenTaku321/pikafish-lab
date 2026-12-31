@@ -315,6 +315,12 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labSettlement = {};
+    labSettlement.active = canForecast && int(options["LabSettlement"]) && !labConditional.active
+                        && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
+                        && !int(options["LabRunway"]) && !int(options["LabRelay"])
+                        && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+                        && !int(options["LabCapital"]);
     labCapital = {};
     labCapital.active = canForecast && int(options["LabCapital"]) && !labConditional.active
                      && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -581,6 +587,15 @@ void Search::Worker::start_searching() {
                   << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
                   << detail << sync_endl;
+    }
+    if (int(options["LabSettlement"]))
+    {
+        const auto& r = bestThread->labSettlement;
+        sync_cout << "info string lab-settlement active=" << int(r.active) << " tested=" << r.tested
+                  << " quiet=" << r.quiet << " escape=" << r.escape << " checking=" << r.checking
+                  << " other=" << r.other << " pv=" << r.pv << " raised=" << r.raised
+                  << " cut=" << r.cut << " outer=" << r.outer << " nodes=" << r.nodes
+                  << " nesting=" << r.nesting << sync_endl;
     }
     if (int(options["LabCapital"]))
     {
@@ -2953,6 +2968,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
         moveCount++;
 
         // Step 6. Pruning
+        bool restored = false;
         if (!is_loss(bestValue))
         {
             // Futility pruning and moveCount pruning
@@ -2979,21 +2995,47 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
                 }
             }
 
-            // Skip non-captures outside the single quiet-check horizon stage.
-            if (!capture && !quietCheck)
-                continue;
-
-            // Do not search moves with bad enough SEE values
-            if (!pos.see_ge(move, -106))
-                continue;
+            // A static exchange test does not account for having to answer a check.
+            // Keep the original move stream and restore only otherwise skipped edges.
+            if ((!capture && !quietCheck) || !pos.see_ge(move, -106))
+            {
+                if (!labSettlement.active || !(ss->inCheck || (capture && givesCheck)))
+                    continue;
+                restored = true;
+            }
         }
 
         // Step 7. Make and search the move
+        u64 before = 0;
+        if (restored)
+        {
+            auto& r = labSettlement;
+            ++r.tested;
+            r.quiet += !capture;
+            r.escape += capture && ss->inCheck;
+            r.checking += !ss->inCheck;
+            r.other += pos.side_to_move() != pos.lab_tension_side();
+            r.pv += PvNode;
+            if (!r.nesting++)
+            {
+                ++r.outer;
+                before = nodes;
+            }
+        }
         labQuietChecks.searched += quietCheck;
         do_move(pos, move, st, givesCheck, capture, ss);
 
         value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
         undo_move(pos, move);
+        if (restored)
+        {
+            auto& r = labSettlement;
+            r.raised += value > alpha;
+            r.cut += value >= beta;
+            // Nested rescues are counted as edges but their work is already in the outer span.
+            if (!--r.nesting)
+                r.nodes += u64(nodes) - before;
+        }
 
         assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);
 
