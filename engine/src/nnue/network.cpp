@@ -190,7 +190,9 @@ NnueEvalTrace Network::trace_evaluate(const Position&    pos,
 
     for (IndexType bucket = 0; bucket < LayerStacks; ++bucket)
     {
-        const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);
+        const auto positional = bucket == t.correctBucket
+                                ? network[bucket].propagate<true>(transformedFeatures, nnzInfo, &t.sample)
+                                : network[bucket].propagate(transformedFeatures, nnzInfo);
         t.positional[bucket]  = static_cast<Value>(positional / OutputScale);
     }
 

@@ -325,14 +325,14 @@ void Engine::save_network(const std::optional<std::filesystem::path>& file) {
 
 // utility functions
 
-void Engine::trace_eval() const {
+void Engine::trace_eval(bool valueOnly) const {
     StateListPtr trace_states(new std::deque<StateInfo>(1));
     Position     p;
     p.set(pos.fen(), &trace_states->back());
 
     verify_network();
 
-    sync_cout << "\n" << Eval::trace(p, *network) << sync_endl;
+    sync_cout << "\n" << Eval::trace(p, *network, valueOnly) << sync_endl;
 }
 
 const OptionsMap& Engine::get_options() const { return options; }

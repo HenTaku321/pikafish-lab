@@ -46,6 +46,13 @@ constexpr int       L3 = 32;
 
 constexpr IndexType LayerStacks = 32;
 
+// Diagnostic only. Export in serialized fc_2 order, not AVX2 lane order.
+struct ValueSample {
+    u8  inputs[2 * (L2 + L3)];
+    i32 skip;
+    i32 total;
+};
+
 struct NetworkArchitecture {
     static constexpr IndexType TransformedFeatureDimensions = L1;
     static constexpr int       FC_0_OUTPUTS                 = L2;
@@ -90,8 +97,10 @@ struct NetworkArchitecture {
             && fc_2.write_parameters(stream);
     }
 
+    template<bool Sample = false>
     i32 propagate(const TransformedFeatureType* transformedFeatures,
-                  const NNZInfo<L1>&            nnzInfo) const {
+                  const NNZInfo<L1>&            nnzInfo,
+                  ValueSample*                 sample = nullptr) const {
         struct alignas(CacheLineSize) Buffer {
             alignas(CacheLineSize) typename decltype(fc_0)::OutputBuffer fc_0_out;
             alignas(CacheLineSize) typename decltype(ac_sqr_0)::OutputType
@@ -126,6 +135,14 @@ struct NetworkArchitecture {
         i32 fwdOut = buffer.fc_2_out[0];
         i32 skip_0 = buffer.fc_0_out[FC_0_OUTPUTS - 2] - buffer.fc_0_out[FC_0_OUTPUTS - 1];
         fwdOut += skip_0;
+
+        if constexpr (Sample)
+        {
+            sample->skip  = skip_0;
+            sample->total = fwdOut;
+            for (IndexType i = 0; i < decltype(fc_2)::InputDimensions; ++i)
+                sample->inputs[i] = buffer.concat_buffer[decltype(fc_2)::get_weight_index(i)];
+        }
 
         // fwdOut is such that 1.0 is equal to HiddenOneVal*(1<<WeightScaleBits)*2 in
         // quantized form, but we want 1.0 to be equal to 600*OutputScale

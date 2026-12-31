@@ -91,15 +91,29 @@ Value scale_evaluation(Value nnue, int optimism, const Position& pos) {
 // a string (suitable for outputting to stdout) that contains the detailed
 // descriptions and values of each evaluation term. Useful for debugging.
 // Trace scores are from white's point of view
-std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network) {
+std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network, bool valueOnly) {
 
     if (pos.checkers())
-        return "Final evaluation: none (in check)";
+        return valueOnly ? "labvalue check" : "Final evaluation: none (in check)";
 
     auto accumulators = std::make_unique<Eval::NNUE::AccumulatorStack>();
     auto caches       = std::make_unique<Eval::NNUE::AccumulatorCaches>(network);
 
     std::stringstream ss;
+    if (valueOnly)
+    {
+        accumulators->reset();
+        const auto t = network.trace_evaluate(pos, *accumulators, *caches);
+        const auto v = network.evaluate(pos, *accumulators, *caches);
+        if (v != t.positional[t.correctBucket])
+            return "labvalue ERROR: inconsistent evaluation";
+        auto cp = [&](int raw) { return UCIEngine::to_cp(scale_evaluation(raw, 0, pos), pos); };
+        ss << "labvalue v1 " << t.correctBucket << ' ' << t.sample.skip << ' ' << t.sample.total
+           << ' ' << v << ' ' << cp(v) << ' ' << cp(v + 256) - cp(v - 256);
+        for (auto x : t.sample.inputs)
+            ss << ' ' << int(x);
+        return ss.str();
+    }
     ss << std::showpoint << std::noshowpos << std::fixed << std::setprecision(2);
     ss << '\n' << NNUE::trace(pos, network, *caches) << '\n';
 

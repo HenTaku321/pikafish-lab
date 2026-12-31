@@ -100,7 +100,7 @@ class Engine {
 
     // utility functions
 
-    void trace_eval() const;
+    void trace_eval(bool valueOnly = false) const;
 
     const OptionsMap& get_options() const;
     OptionsMap&       get_options();

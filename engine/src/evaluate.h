@@ -41,7 +41,7 @@ struct AccumulatorCaches;
 class AccumulatorStack;
 }
 
-std::string trace(Position& pos, const Eval::NNUE::Network& network);
+std::string trace(Position& pos, const Eval::NNUE::Network& network, bool valueOnly = false);
 
 Value evaluate(const NNUE::Network&           network,
                const Position&                pos,
