@@ -302,6 +302,10 @@ void Search::Worker::start_searching() {
                          && !int(options["LabOpenContact"]) && !int(options["LabPractical"])
                          && !int(options["LabQuietChecks"]);
     labConditional.active = canForecast && int(options["LabConditional"]);
+    labCanopy = {};
+    labCanopy.active = canForecast && int(options["LabCanopy"]) && !labConditional.active
+                    && !int(options["LabRunway"]) && !int(options["LabDeadline"])
+                    && !int(options["LabHorizon"]);
     labRunway = {};
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -478,6 +482,17 @@ void Search::Worker::start_searching() {
                   << " used=" << c.used << " fallback=" << c.fallback << " full=" << c.full
                   << " next=" << h.tested << " entered=" << h.visits << " returned=" << h.used
                   << " resumed=" << h.fallback << " pv=" << h.full << detail << sync_endl;
+    }
+    if (int(options["LabCanopy"]))
+    {
+        const auto& c = bestThread->labCanopy;
+        std::string detail;
+        for (usize i = 0; i < c.lanes.size(); ++i)
+            detail += " lane" + std::to_string(i) + "=" + std::to_string(c.lanes[i]);
+        sync_cout << "info string lab-canopy active=" << int(c.active) << " tested=" << c.tested
+                  << " raised=" << c.raised << " nodes=" << c.nodes << " roots=" << c.roots
+                  << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
+                  << detail << sync_endl;
     }
     if (int(options["LabRunway"]))
     {
@@ -772,6 +787,7 @@ bool Search::Worker::iterative_deepening(bool neutral) {
         for (pvIdx = 0; pvIdx < multiPV; ++pvIdx)
         {
             labWitness.used = 0;  // One allowance including all aspiration retries.
+            labCanopy.used = 0;
             if (keepRootDepth && labRootRecheck.enabled && pvIdx < labRootRecheck.counts.size())
                 labRootRecheck.tried = {};
             lastIterationIdxPV = rootMoves[pvIdx].previousPV;
@@ -1792,9 +1808,27 @@ moves_loop:  // When in check, search starts here
         if (ss->ttPv)
             r += 923;
 
+        // Keep a small comparable set on both sides of the principal variation.
+        // A retry does not replenish the lane. Test membership by move because
+        // preceding iterations and aspiration retries may permute the root list.
+        bool contest = false;
+        if constexpr (PvNode)
+            if (labCanopy.active && rootDepth >= 15 && rootDepth <= 17 && pvIdx < 2
+                && ss->ply <= 6 && depth >= 5 && !excludedMove && moveCount >= 2
+                && labCanopy.used < 64)
+            {
+                contest = moveCount <= 4;
+                if constexpr (rootNode)
+                    if (!contest)
+                    {
+                        const auto it = std::find(rootMoves.begin(), rootMoves.end(), move);
+                        contest = it != rootMoves.end() && it->previousScoreExact;
+                    }
+            }
+
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
-        if (!rootNode && pos.major_material(us) && !is_loss(bestValue))
+        if (!contest && !rootNode && pos.major_material(us) && !is_loss(bestValue))
         {
             // Skip quiet moves if movecount exceeds our threshold
             if (moveCount >= (3 + depth * depth) / (2 - improving))
@@ -1958,7 +1992,7 @@ moves_loop:  // When in check, search starts here
                     labReply.alternate += challenger != Move::none();
                 }
             }
-        u64 nodeCount = rootNode || verifyReply ? u64(nodes) : 0;
+        u64 nodeCount = rootNode || verifyReply || contest ? u64(nodes) : 0;
 
         // SEE is defined on the parent. Do not extend an already full-depth move.
         const bool spareLatePly = labEndgame && PvNode && ss->ply < 6 && !ss->inCheck
@@ -2047,7 +2081,25 @@ moves_loop:  // When in check, search starts here
         }
 
         // Apply the computed LMR
-        if (!verifyReply && depth >= 2 && moveCount > 1)
+        if (contest)
+        {
+            // Plain PVS: no cheap reduced gate and no LMR extension. These
+            // scouts are NonPV throughout, so their node spans do not overlap.
+            auto& c = labCanopy;
+            ++c.used;
+            ++c.lanes[2 * (rootDepth - 15) + pvIdx];
+            ++c.tested;
+            c.odd += ss->ply & 1;
+            c.roots += rootNode;
+            c.prior += moveCount > 4;
+            newDepth = depth - 1;
+            c.layers += newDepth;
+            ss->reduction = 0;
+            value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, true);
+            c.nodes += u64(nodes) - nodeCount;
+            c.raised += value > alpha;
+        }
+        else if (!verifyReply && depth >= 2 && moveCount > 1)
         {
             // In general we want to cap the LMR depth search at newDepth, but when
             // reduction is negative, we allow this move a limited search extension

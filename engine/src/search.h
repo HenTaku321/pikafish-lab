@@ -359,6 +359,12 @@ class Worker {
     Lab::RegretHead labRegret;
     struct {
         bool active = false;
+        int used = 0;
+        u64 tested = 0, raised = 0, nodes = 0, roots = 0, prior = 0, odd = 0, layers = 0;
+        std::array<u64, 6> lanes{};
+    } labCanopy{};
+    struct {
+        bool active = false;
         u64 seen = 0, tested = 0, units = 0, capped = 0, opposite = 0;
         int ply = 0, red = 0, black = 0, turn = 0, before = 0, after = 0;
     } labDeadline{};
