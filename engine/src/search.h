@@ -32,6 +32,7 @@
 #include <cstring>
 
 #include "history.h"
+#include "lab_fates.h"
 #include "lab_return.h"
 #include "lab_regret.h"
 #include "misc.h"
@@ -441,6 +442,7 @@ class Worker {
         std::array<u64, 7> levels{};
         std::array<u64, 4> charges{};
     } labLattice{};
+    Lab::Fates labFates{};
     struct {
         bool active = false;
         int home = 0, away = 0;

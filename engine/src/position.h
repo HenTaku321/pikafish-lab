@@ -165,6 +165,19 @@ class Position {
     // This affects neither the rule judge nor the policy / repetition keys.
     void use_lab_deadline(bool enabled) { labDeadline = enabled; }
     void use_lab_runway(bool enabled) { labRunway = enabled; }
+    void use_lab_fates(bool enabled) { labFates = enabled; }
+    int lab_fate_stage() const {
+        if (!labFates || !labNaturalClock || st->labClockAfterNull || gamePly >= 272)
+            return -1;
+        const int clock = std::max(st->labNatural[WHITE], st->labNatural[BLACK]);
+        if (clock > LabNaturalLimit || clock > gamePly)
+            return -1;
+        if (gamePly < 84)
+            return 0;
+        if (gamePly <= 172)
+            return 1;
+        return gamePly - clock <= 172 ? 2 : 3;
+    }
     // -9 is outside the quantized domain: no timing estimate after a null.
     int lab_runway() const {
         if (!labRunway || !labNaturalClock || st->labClockAfterNull)
@@ -180,6 +193,8 @@ class Position {
         Key salt = lab_shortfall() ? make_key(0x4C61624465616401ULL) : 0;
         if (labRunway)
             salt ^= make_key(0x4C616252756E0000ULL + u64(lab_runway() + 9));
+        if (labFates)
+            salt ^= make_key(0x4C61624661746500ULL + u64(lab_fate_stage() + 1));
         return key() ^ labSearchSalt ^ salt;
     }
     Key prefetch_key(Move m) const;
@@ -250,6 +265,7 @@ class Position {
     bool       labNaturalClock;
     bool       labDeadline;
     bool       labRunway;
+    bool       labFates;
     Color      labTensionSide;
     // Only the search TT uses this key; repetition and policy seeding do not.
     Key        labSearchSalt;

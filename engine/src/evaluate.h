@@ -49,7 +49,8 @@ Value evaluate(const NNUE::Network&           network,
                Eval::NNUE::AccumulatorStack&  accumulators,
                Eval::NNUE::AccumulatorCaches& caches,
                int                            optimism,
-               Eval::NNUE::ValueSample*       sample = nullptr);
+               Eval::NNUE::ValueSample*       sample = nullptr,
+               Value*                         raw = nullptr);
 }  // namespace Eval
 
 }  // namespace Stockfish

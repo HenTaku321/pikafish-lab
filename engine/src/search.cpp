@@ -316,6 +316,15 @@ void Search::Worker::start_searching() {
     labRunway.active = canForecast && int(options["LabRunway"]) && !labConditional.active
                     && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
                     && rootPos.game_ply() < 272;
+    labFates = {};
+    if (canForecast && !labConditional.active && !int(options["LabHorizon"])
+        && !int(options["LabDeadline"]) && !int(options["LabRunway"]) && !int(options["LabRelay"])
+        && !int(options["LabCanopy"]) && !int(options["LabConsent"])
+        && !int(options["LabCapital"]) && !int(options["LabSettlement"])
+        && !int(options["LabScarce"]) && !int(options["LabEncore"]) && !int(options["LabLagged"])
+        && !int(options["LabLattice"]) && rootPos.game_ply() < 272)
+        labFates.parse(std::string(options["LabFates"]));
+    rootPos.use_lab_fates(labFates.active);
     labLattice = {};
     labLattice.active = canForecast && int(options["LabLattice"]) && !labConditional.active
                      && !int(options["LabHorizon"]) && !int(options["LabDeadline"])
@@ -619,6 +628,8 @@ void Search::Worker::start_searching() {
                   << " prior=" << c.prior << " odd=" << c.odd << " layers=" << c.layers
                   << detail << sync_endl;
     }
+    if (std::string(options["LabFates"]) != "off")
+        sync_cout << "info string lab-fates" << bestThread->labFates.trace() << sync_endl;
     if (int(options["LabLattice"]))
     {
         const auto& l = bestThread->labLattice;
@@ -3499,8 +3510,10 @@ Value Search::Worker::evaluate(const Position& pos) {
     const bool sample = labRegret.active && pos.side_to_move() != pos.lab_tension_side()
                      && Eval::NNUE::PSQFeatureSet::make_layer_stack_bucket(pos) == 23;
     Eval::NNUE::ValueSample features;
+    Value unscaled = 0;
     const Value value = Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable,
-                                       optimism[pos.side_to_move()], sample ? &features : nullptr);
+                                       optimism[pos.side_to_move()], sample ? &features : nullptr,
+                                       labFates.active ? &unscaled : nullptr);
     if (!pos.uses_lab_tension())
         return value;
 
@@ -3549,6 +3562,8 @@ Value Search::Worker::evaluate(const Position& pos) {
     // Only static leaf values, and never when a null move has invalidated
     // the clock. Reaching a mate or repetition still uses the exact rule score.
     auto finish = [&](Value v) {
+        if (labFates.active)
+            return labFates.apply(pos, unscaled, sign, Lab::major_count(pos), v);
         if (labScarce.marked)
         {
             auto& r = labScarce;
